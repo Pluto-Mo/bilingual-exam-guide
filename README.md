@@ -1,0 +1,81 @@
+# Bilingual Exam Guide Workspace
+
+面向**中外合作办学 / 全英文商科本科课程**的**单学科期末速通教辅工作区模板**。
+
+> **核心理念**：中文降维讲透，英文精准拿分；真题定标尺，编译出出版级静态应试教辅（Markdown + HTML），不做高干预学习教练。
+
+---
+
+## 为什么做这个工作区？
+
+- **提前讲透背景**：不用每次开新对话重复交代“我是中外项目、英文考试、偏选择和简答论述、别给我出背诵打卡”。
+- **渐进式披露（Progressive Disclosure）**：根 `AGENTS.md` 严控在 100 行以内，4 个专属 Skills 按任务按需激活，文风、策略、OCR、前端锚点互不污染。
+- **高信噪比确定性 Hooks**：默认静默（Silent on Pass），仅在误改 `raw/`、教辅混入 AI 废话/丢失英文术语、或 HTML 越界加入教练交互/花哨渐变时精准报行号打回。
+- **零重型本地依赖**：扫描版真题与复杂表格通过**云端 PaddleOCR API**（填 Key 即用）高保真还原，无需折腾本地 CUDA 环境。
+
+---
+
+## 3 分钟快速初始化
+
+### 1. 克隆模板并放资料
+```bash
+git clone https://github.com/Pluto-Mo/bilingual-exam-guide.git my-course-exam
+cd my-course-exam
+```
+把本门课的资料放进 `raw/`（只读目录）：
+- `raw/past-exams/`：往年真题 & 模板答案（**最重要，用来定标尺**）
+- `raw/slides/`：老师 PPT / Syllabus / 划重点
+- `raw/textbook/`：英文原书 PDF / Reading
+
+### 2. 安装 HTML 出版外部 Skill（推荐）
+```bash
+npx skills add GoogleChrome/modern-web-guidance --skill modern-web-guidance
+```
+同时在你的 Agent 环境中启用 `gemini-frontend-design`（用于最终 HTML 教辅排版）。
+
+### 3. 配置云端 PaddleOCR（仅当有扫描件 / 复杂表格 PDF 时需要）
+```bash
+cp .env.example .env
+# 在 .env 中填入你的 PADDLE_OCR_API_URL 和 PADDLE_OCR_TOKEN
+```
+
+### 4. 直接说大白话开始干活
+打开 Claude Code / Antigravity / Cursor / Codex，按你当下的需求直接聊即可：
+- 「帮我把 `raw/past-exams` 里那几份扫描版真题用 OCR 转成文字」
+- 「先扫一下往年卷和 PPT，定一下这门课的标尺，把高频英文触发词拎出来」
+- 「按教辅标准把第 3 章讲明白，重点对比一下那几个容易考混淆的概念，配一张传导图」
+- 「把整理好的这几章内容编成一份简洁、可打印的 HTML 教辅」
+
+---
+
+## 单独安装本仓库的 4 个专属 Skills
+
+如果你已有自己的工作区，也可以单独安装本仓库内置的 4 个 Skills：
+
+```bash
+npx skills add Pluto-Mo/bilingual-exam-guide
+```
+
+---
+
+## 仓库结构
+
+```text
+bilingual-exam-guide/
+├── AGENTS.md                        # 根入口（< 100 行）：背景、铁律、Skill 路由
+├── .claude/settings.json            # 挂载 3 个确定性 Hooks
+├── .agents/skills -> ../skills      # 兼容通用 Agent 自动发现
+├── .claude/skills -> ../skills      # 兼容 Claude Code 自动发现
+├── skills/
+│   ├── source-ingest/               # 源文件处理 + scripts/ocr_extract.py（云端 PaddleOCR）
+│   ├── exam-strategy/               # 真题标尺 + SchweserNotes + 二语应试语言桥
+│   ├── study-guide-writer/          # SEC Plain English + 金字塔 + Zelazny/Tufte 图表
+│   └── html-publisher/              # 协同前端 Skills 输出 Tufte CSS + FT 静态教辅
+├── hooks/
+│   ├── protect_raw.py               # PreToolUse：保护 raw/ 只读
+│   ├── lint_guide.py                # PostToolUse：STC 拆解版双语教辅 Linter
+│   └── lint_html.py                 # PostToolUse：HTML 出版物边界门禁
+├── raw/                             # 原始资料只读区
+├── output/                          # 解析结果、Markdown 教辅、最终 HTML
+└── tests/                           # Hook 与脚本单元测试
+```

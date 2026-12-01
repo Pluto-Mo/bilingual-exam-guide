@@ -1,0 +1,30 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 hooks/protect_raw.py"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 hooks/lint_guide.py"
+          },
+          {
+            "type": "command",
+            "command": "python3 hooks/lint_html.py"
+          }
+        ]
+      }
+    ]
+  }
+}
