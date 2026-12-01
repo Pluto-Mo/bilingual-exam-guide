@@ -1,0 +1,16 @@
+{
+  "protect-raw": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../hooks/protect_raw.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

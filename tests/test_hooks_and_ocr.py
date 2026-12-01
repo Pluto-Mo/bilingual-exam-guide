@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,8 +13,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "skills" / "source-ingest" / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "hooks"))
 
+import lint_guide  # noqa: E402
 import ocr_extract  # noqa: E402
+import protect_raw  # noqa: E402
 
 
 def run_hook(script: str, payload: dict) -> subprocess.CompletedProcess[str]:
@@ -177,6 +181,243 @@ class TestOcrExtract(unittest.TestCase):
         self.assertIn("<!-- source: exam2025.pdf | p.1 -->", rendered)
         self.assertIn("<!-- source: exam2025.pdf | p.2 -->", rendered)
         self.assertIn("WACC", rendered)
+
+
+def write_guide(tmp: str, text: str) -> Path:
+    guide_path = Path(tmp) / "output" / "guides" / "g.md"
+    guide_path.parent.mkdir(parents=True)
+    guide_path.write_text(text, encoding="utf-8")
+    return guide_path
+
+
+class TestHookWiring(unittest.TestCase):
+    """配置文件里的命令必须在 Agent 切换目录后依然能找到脚本。"""
+
+    def test_claude_commands_survive_cwd_change(self) -> None:
+        settings = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        commands = [
+            h["command"]
+            for groups in settings["hooks"].values()
+            for group in groups
+            for h in group["hooks"]
+        ]
+        self.assertEqual(len(commands), 3)
+        payload = json.dumps({"tool_input": {"file_path": "output/guides/ch1.md"}, "cwd": str(REPO_ROOT)})
+        with tempfile.TemporaryDirectory() as elsewhere:
+            for command in commands:
+                res = subprocess.run(
+                    command, shell=True, cwd=elsewhere, input=payload, text=True, capture_output=True,
+                    env={**os.environ, "CLAUDE_PROJECT_DIR": str(REPO_ROOT)}, check=False,
+                )
+                self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "", ""), msg=command)
+
+    def test_claude_pretooluse_covers_bash(self) -> None:
+        settings = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        matchers = "|".join(g["matcher"] for g in settings["hooks"]["PreToolUse"])
+        for tool in ("Write", "Edit", "NotebookEdit", "Bash"):
+            self.assertIn(tool, matchers.split("|"))
+
+    def test_antigravity_command_resolves_from_agents_dir(self) -> None:
+        # 实测 Antigravity 在 hooks.json 所在的 .agents/ 目录下执行命令
+        hooks = json.loads((REPO_ROOT / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+        group = hooks["protect-raw"]["PreToolUse"][0]
+        self.assertEqual(group["matcher"], "write_file|edit_file|run_command")
+        payload = {
+            "hookEventName": "PreToolUse",
+            "cwd": str(REPO_ROOT),
+            "workspacePaths": [str(REPO_ROOT)],
+            "toolCall": {"name": "write_file", "args": {"Path": str(REPO_ROOT / "raw" / "slides" / "lec1.pdf")}},
+        }
+        res = subprocess.run(
+            group["hooks"][0]["command"], shell=True, cwd=REPO_ROOT / ".agents",
+            input=json.dumps(payload), text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("只读", out["reason"])
+
+
+class TestProtectRawAntigravity(unittest.TestCase):
+    def _run(self, name: str, args: dict) -> dict:
+        res = run_hook("protect_raw.py", {
+            "hookEventName": "PreToolUse", "cwd": str(REPO_ROOT), "workspacePaths": [str(REPO_ROOT)],
+            "toolCall": {"name": name, "args": args},
+        })
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        return json.loads(res.stdout)
+
+    def test_allows_output_write_with_explicit_decision(self) -> None:
+        out = self._run("write_file", {"Path": str(REPO_ROOT / "output" / "guides" / "ch1.md"), "Content": "x"})
+        self.assertEqual(out, {"decision": "allow"})
+
+    def test_denies_shell_delete(self) -> None:
+        out = self._run("run_command", {"CommandLine": "rm -rf raw/textbook"})
+        self.assertEqual(out["decision"], "deny")
+
+
+class TestProtectRawPaths(unittest.TestCase):
+    def test_raw_named_directory_outside_workspace_is_not_protected(self) -> None:
+        self.assertFalse(protect_raw.is_in_raw("/Users/someone/raw/notes/output.md", str(REPO_ROOT)))
+
+    def test_relative_path_resolved_against_cwd(self) -> None:
+        self.assertTrue(protect_raw.is_in_raw("../raw/slides/lec1.pdf", str(REPO_ROOT / "output")))
+        self.assertTrue(protect_raw.is_in_raw("lec1.pdf", str(REPO_ROOT / "raw" / "slides")))
+        self.assertFalse(protect_raw.is_in_raw("raw.md", str(REPO_ROOT / "output")))
+
+    def test_gitkeep_is_exempt(self) -> None:
+        self.assertFalse(protect_raw.is_in_raw("raw/slides/.gitkeep", str(REPO_ROOT)))
+
+
+class TestProtectRawShell(unittest.TestCase):
+    BLOCKED = [
+        "rm raw/past-exams/2025.pdf",
+        "rm -rf raw",
+        "rm -f ./raw/slides/*.pdf",
+        "mv raw/slides/lec1.pdf output/parsed/",
+        "cp output/parsed/a.md raw/textbook/a.md",
+        "echo hi > raw/slides/note.txt",
+        "cat output/x.md >> raw/slides/note.txt",
+        "sed -i '' 's/a/b/' raw/slides/outline.md",
+        "perl -pi -e 's/a/b/' raw/slides/outline.md",
+        "ls output | tee raw/list.txt",
+        "cd raw/slides && rm lec1.pdf",
+        "ls && touch raw/slides/new.pdf",
+        "find raw -name '*.tmp' -delete",
+        "find raw -name '*.tmp' -exec rm {} +",
+        "find raw -name '*.tmp' | xargs rm",
+        "git clean -fdx",
+        "git rm raw/slides/lec1.pdf",
+        "sudo rm raw/slides/lec1.pdf",
+        "dd if=/dev/zero of=raw/slides/lec1.pdf",
+        f"rm {REPO_ROOT}/raw/slides/lec1.pdf",
+    ]
+    ALLOWED = [
+        "ls -la raw/past-exams",
+        "cat raw/slides/outline.md",
+        "python3 skills/source-ingest/scripts/ocr_extract.py raw/ --out output/parsed",
+        "python3 skills/source-ingest/scripts/ocr_extract.py raw/ --dry-run",
+        "cp raw/slides/lec1.pdf output/parsed/",
+        "pdftotext raw/textbook/book.pdf output/parsed/book.txt",
+        "cat raw/slides/outline.md > output/parsed/outline.md",
+        "grep -rn 'marginal' raw/ | head -20",
+        "sed -n '1,20p' raw/slides/outline.md",
+        "find raw -name '*.pdf'",
+        "rm output/parsed/old.md",
+        "git clean -fd output",
+        "rm raw/slides/.gitkeep",
+        "wc -l raw/slides/outline.md 2>/dev/null",
+    ]
+
+    def test_blocks_commands_that_modify_raw(self) -> None:
+        for command in self.BLOCKED:
+            with self.subTest(command=command):
+                self.assertIsNotNone(protect_raw.command_writes_raw(command, str(REPO_ROOT)))
+
+    def test_allows_read_only_and_output_commands(self) -> None:
+        for command in self.ALLOWED:
+            with self.subTest(command=command):
+                self.assertIsNone(protect_raw.command_writes_raw(command, str(REPO_ROOT)))
+
+    def test_claude_bash_payload_is_blocked_with_exit_2(self) -> None:
+        res = run_hook("protect_raw.py", {
+            "tool_name": "Bash", "cwd": str(REPO_ROOT),
+            "tool_input": {"command": "rm -rf raw/past-exams"},
+        })
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("拦截命令", res.stderr)
+
+
+class TestLintGuideChannels(unittest.TestCase):
+    WARN_ONLY = "包括财政政策（Fiscal Policy）、货币政策（Monetary Policy）等，都会移动总需求（Aggregate Demand）曲线（lec4 p.2）。\n"
+
+    def test_warning_reaches_claude_as_additional_context(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_guide(tmp, self.WARN_ONLY)
+            res = run_hook("lint_guide.py", {"tool_input": {"file_path": str(path)}})
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(res.stderr, "")
+            out = json.loads(res.stdout)["hookSpecificOutput"]
+            self.assertEqual(out["hookEventName"], "PostToolUse")
+            self.assertIn("STC-2.6", out["additionalContext"])
+
+    def test_command_line_mode_prints_plain_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_guide(tmp, self.WARN_ONLY)
+            res = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "hooks" / "lint_guide.py"), str(path)],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res.returncode, 0)
+            self.assertTrue(res.stdout.startswith("[lint_guide]"))
+
+    def test_relative_path_resolved_against_payload_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            write_guide(tmp, "总而言之，利率（Interest Rate）下降（lec1 p.1）。\n")
+            res = run_hook("lint_guide.py", {"cwd": tmp, "tool_input": {"file_path": "output/guides/g.md"}})
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("STC-1.7", res.stderr)
+
+
+class TestLintGuideRules(unittest.TestCase):
+    def rules(self, text: str) -> list:
+        return [f.rule for f in lint_guide.lint_markdown(text)]
+
+    def test_equality_sentence_is_not_an_open_list(self) -> None:
+        for line in (
+            "利润最大化时边际收益（Marginal Revenue）与边际成本（Marginal Cost）相等。",
+            "两国的收入水平不等，贸易结构也不同。",
+            "该国属于中等收入国家，收入水平中等。",
+        ):
+            with self.subTest(line=line):
+                self.assertNotIn("STC-2.6", self.rules(line + "\n"))
+
+    def test_open_list_variants_are_flagged(self) -> None:
+        for line in (
+            "工具包括利率、准备金率等。",
+            "工具包括利率、准备金率等，都由央行控制。",
+            "影响因素很多（如利率、汇率等）。",
+            "工具包括利率、准备金率等等",
+        ):
+            with self.subTest(line=line):
+                self.assertIn("STC-2.6", self.rules(line + "\n"))
+
+    def test_english_in_frontmatter_code_and_citations_is_not_a_term(self) -> None:
+        body = "需求上升会推高均衡价格并且增加均衡数量（lec 3 p.4）。\n" * 20
+        text = "---\ntitle: Chapter Three Demand\n---\n" + body + "```mermaid\nflowchart LR\n```\n<span>x</span>\n"
+        self.assertIn("BILINGUAL-01", self.rules(text))
+
+    def test_term_requirement_scales_with_length(self) -> None:
+        line = "需求（Demand）上升会推高均衡价格（Equilibrium Price）并增加数量（lec3 p.4）。\n"
+        # 每行 16 个中文字、3 个英文术语词：400 字要求 3 个，1600 字要求 5 个
+        self.assertNotIn("BILINGUAL-01", self.rules(line * 25))
+        self.assertIn("BILINGUAL-01", self.rules(line * 100))
+
+    def test_single_marker_does_not_ground_a_long_guide(self) -> None:
+        line = "需求（Demand）上升会推高均衡价格（Equilibrium Price）并增加数量（Quantity）。\n"
+        self.assertIn("GROUNDING-01", self.rules(line * 120 + "⚠️ 资料缺失\n"))
+
+    def test_soft_marks_only_is_a_warning_not_a_block(self) -> None:
+        line = "需求（Demand）上升会推高均衡价格（Equilibrium Price）并增加数量（Quantity）🟡。\n"
+        found = {f.rule: f.level for f in lint_guide.lint_markdown(line * 25)}
+        self.assertNotIn("GROUNDING-01", found)
+        self.assertEqual(found.get("GROUNDING-02"), "WARN")
+
+    def test_citation_inside_exam_quote_counts(self) -> None:
+        line = "需求（Demand）上升会推高均衡价格（Equilibrium Price）并增加数量（Quantity）。\n"
+        text = line * 25 + "\n> Explain the shift in demand. (exam2025 q2)\n"
+        self.assertNotIn("GROUNDING-01", self.rules(text))
+
+
+class TestLintHtmlChannels(unittest.TestCase):
+    def test_warning_reaches_claude_as_additional_context(self) -> None:
+        html = "<!doctype html><html><body><main><h1>货币政策</h1></main></body></html>"
+        with tempfile.TemporaryDirectory() as tmp:
+            html_path = Path(tmp) / "index.html"
+            html_path.write_text(html, encoding="utf-8")
+            res = run_hook("lint_html.py", {"tool_input": {"file_path": str(html_path)}})
+            self.assertEqual(res.returncode, 0)
+            self.assertIn("HTML-PRINT", json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"])
 
 
 if __name__ == "__main__":

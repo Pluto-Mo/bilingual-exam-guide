@@ -7,17 +7,18 @@
 3. 高精确率红线（>= 80% 才进脚本）：
    - 自动豁免 YAML frontmatter、代码块/Mermaid、LaTeX 公式、表格行、> 英文原题引用块。
    - 仅抓高确定性问题：STC 名词化废话、空泛黑话/AI腔、开放列举「等」、双重否定、
-     双语适配句长（扣除括号内英文术语后 > 45 字）、以及缺失英文术语/缺失溯源。
+     双语适配句长（扣除括号内英文术语后 > 45 字）、以及英文术语/溯源密度不足。
+4. 阻塞项 exit 2 打回；纯提醒经 additionalContext 回传给模型但不阻塞（见 hook_io.report）。
 """
 
 from __future__ import annotations
 
-import json
 import re
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Tuple
+
+from hook_io import read_event, report
 
 # 1. STC 名词化动词（高精确率）
 NOMINALIZATION_RE = re.compile(
@@ -39,7 +40,8 @@ BANNED_PHRASES = [
 ]
 
 # 3. 偷懒开放列举与双重否定
-OPEN_LIST_RE = re.compile(r"等[。；！]|等等")
+# 「相等。」「不等，」「中等。」里的「等」不是列举，用前一个字排除
+OPEN_LIST_RE = re.compile(r"(?<![相平不均对同何中高低一二三])等(?:等|[，,、。；;！）)]|$)")
 DOUBLE_NEG_RE = re.compile(r"并非不|不是没有|不能不|不得不说")
 
 # 4. 括号内英文术语（计句长时扣除，防止双语教辅误报）
@@ -48,8 +50,18 @@ INLINE_CODE_RE = re.compile(r"`[^`]+`")
 MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 
 # 5. 英文专业术语锚定 & 溯源标记
-EN_TERM_RE = re.compile(r"\b[A-Za-z]{3,}(?:[\s\-][A-Za-z]{2,})*\b")
-CITATION_RE = re.compile(r"(?:p\.\s*\d+|第\s*\d+\s*页|L\d+|ch\d+|q\d+|🟡|⚠️)", re.IGNORECASE)
+# 只数正文里的英文词：frontmatter、代码块、HTML 标签、URL 和出处标记里的英文不算术语
+EN_WORD_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{3,}(?![A-Za-z0-9])")
+NON_TERM_WORDS = {"lec", "lecture", "exam", "slide", "slides", "chapter", "week", "page", "tut", "http", "https", "www"}
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+URL_RE = re.compile(r"https?://\S+")
+SOURCE_RE = re.compile(
+    r"(?<![A-Za-z])pp?\.\s*\d+|第\s*\d+\s*页|(?<![A-Za-z0-9])q\d+(?![A-Za-z0-9])|slide\s*\d+",
+    re.IGNORECASE,
+)
+SOFT_MARK_RE = re.compile(r"🟡|⚠")
+ZH_PER_TERM = 300      # 每 300 个中文字至少 1 个不同的英文术语词（下限 3）
+ZH_PER_CITATION = 800  # 每 800 个中文字至少 1 处出处或 🟡/⚠️ 标记（下限 1）
 
 
 @dataclass
@@ -59,14 +71,6 @@ class Finding:
     rule: str
     message: str
 
-
-def extract_target_path(payload: dict) -> str:
-    tool_input = payload.get("tool_input") or {}
-    for key in ("file_path", "path", "Path", "target_file"):
-        val = tool_input.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-    return ""
 
 
 def should_lint(file_path: str) -> bool:
@@ -99,6 +103,7 @@ def lint_markdown(text: str) -> List[Finding]:
     in_code_block = False
     in_math_block = False
     prose_chunks: List[str] = []
+    body_chunks: List[str] = []  # 正文 + 标题 + 表格 + 引用块，用于全文级密度检查
 
     for idx, raw_line in enumerate(lines, start=1):
         stripped = raw_line.strip()
@@ -127,14 +132,12 @@ def lint_markdown(text: str) -> List[Finding]:
         if in_math_block:
             continue
 
-        # 豁免空行、标题、引用块（英文真题原题与原书引文）、表格行、HTML 注释
-        if (
-            not stripped
-            or stripped.startswith("#")
-            or stripped.startswith(">")
-            or stripped.startswith("|")
-            or stripped.startswith("<!--")
-        ):
+        if not stripped or stripped.startswith("<!--"):
+            continue
+        body_chunks.append(stripped)
+
+        # 逐行文风规则豁免标题、引用块（英文真题原题与原书引文）、表格行
+        if stripped.startswith(("#", ">", "|")):
             continue
 
         prose_chunks.append(stripped)
@@ -204,73 +207,87 @@ def lint_markdown(text: str) -> List[Finding]:
     full_prose = "\n".join(prose_chunks)
     zh_total = len(re.findall(r"[\u4e00-\u9fff]", full_prose))
     if zh_total >= 300:
-        if not EN_TERM_RE.search(text):
+        # 英文原题引用块不算「术语锚定」，但其中的出处标记算溯源
+        term_text = "\n".join(c for c in body_chunks if not c.startswith(">"))
+        term_text = SOURCE_RE.sub(" ", URL_RE.sub(" ", HTML_TAG_RE.sub(" ", INLINE_CODE_RE.sub(" ", term_text))))
+        terms = {w.lower() for w in EN_WORD_RE.findall(term_text)} - NON_TERM_WORDS
+        need_terms = max(3, zh_total // ZH_PER_TERM)
+        if len(terms) < need_terms:
             findings.append(
                 Finding(
                     line=1,
                     level="BLOCK",
                     rule="BILINGUAL-01",
-                    message="成篇教辅缺少英文专业术语锚定（中外全英考前提：中文讲透同时须保留英文采分术语）",
+                    message=(
+                        f"英文术语锚定不足：约 {zh_total} 个中文字只有 {len(terms)} 个英文术语词，至少需要 {need_terms} 个"
+                        "（中文讲透的同时须保留英文采分术语，如「边际成本（Marginal Cost, MC）」）"
+                    ),
                 )
             )
-        if not CITATION_RE.search(text):
+
+        cite_text = "\n".join(body_chunks)
+        sources = len(SOURCE_RE.findall(cite_text))
+        soft_marks = len(SOFT_MARK_RE.findall(cite_text))
+        need_marks = max(1, zh_total // ZH_PER_CITATION)
+        if sources + soft_marks < need_marks:
             findings.append(
                 Finding(
                     line=1,
                     level="BLOCK",
                     rule="GROUNDING-01",
-                    message="缺少资料出处标记（请标明如 `lec3 p.12` / `exam2025 q2`，外部补充标 `🟡`）",
+                    message=(
+                        f"出处标记不足：约 {zh_total} 个中文字只有 {sources + soft_marks} 处，至少需要 {need_marks} 处"
+                        "（如 `lec3 p.12` / `exam2025 q2`，外部补充标 `🟡`，资料缺失标 `⚠️`）"
+                    ),
+                )
+            )
+        elif sources == 0:
+            findings.append(
+                Finding(
+                    line=1,
+                    level="WARN",
+                    rule="GROUNDING-02",
+                    message="全文没有一处课程资料出处（只有 🟡/⚠️）：确认 raw/ 里是否真的没有对应资料",
                 )
             )
 
     return findings
 
 
-def format_report(file_path: str, findings: List[Finding]) -> Tuple[int, str]:
+def format_report(file_path: str, findings: List[Finding]) -> Tuple[bool, str]:
+    """返回（是否阻塞，报告文本）；无问题时文本为空。"""
     if not findings:
-        return 0, ""
+        return False, ""
 
     blocks = [f for f in findings if f.level == "BLOCK"]
     warns = [f for f in findings if f.level == "WARN"]
 
     lines = [f"[lint_guide] {file_path} 检出 {len(blocks)} 项阻塞、{len(warns)} 项提醒："]
-    for item in (blocks + warns)[:12]:
+    shown = (blocks + warns)[:12]
+    for item in shown:
         tag = "必须修改" if item.level == "BLOCK" else "建议精简"
         lines.append(f"  L{item.line} [{item.rule}][{tag}] {item.message}")
+    if len(findings) > len(shown):
+        lines.append(f"  … 另有 {len(findings) - len(shown)} 项未列出，修完后会再次检查")
+    if not blocks:
+        lines.append("  以上均为提醒，不阻塞：顺手能改就改，不必为此单独返工。")
 
-    # 仅在存在阻塞项时返回 exit 2 打回自修；纯提醒返回 exit 0 避免死循环
-    exit_code = 2 if blocks else 0
-    return exit_code, "\n".join(lines)
+    return bool(blocks), "\n".join(lines)
 
 
 def main() -> int:
-    if len(sys.argv) > 1:
-        target = sys.argv[1]
-    else:
-        raw_stdin = sys.stdin.read().strip()
-        if not raw_stdin:
-            return 0
-        try:
-            payload = json.loads(raw_stdin)
-        except json.JSONDecodeError:
-            return 0
-        target = extract_target_path(payload)
+    event = read_event()
+    if event is None or not event.path or not should_lint(event.path):
+        return report(event, "", False) if event else 0
 
-    if not target or not should_lint(target):
-        return 0
-
-    path = Path(target)
+    path = Path(event.path)
+    if not path.is_absolute() and event.cwd:
+        path = Path(event.cwd) / path
     if not path.is_file():
-        return 0
+        return report(event, "", False)
 
-    findings = lint_markdown(path.read_text(encoding="utf-8"))
-    if not findings:
-        return 0
-
-    code, report = format_report(target, findings)
-    if report:
-        print(report, file=sys.stderr if code else sys.stdout)
-    return code
+    blocking, text = format_report(event.path, lint_markdown(path.read_text(encoding="utf-8")))
+    return report(event, text, blocking)
 
 
 if __name__ == "__main__":
