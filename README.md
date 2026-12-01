@@ -27,11 +27,12 @@ cd my-course-exam
 - `raw/slides/`：老师 PPT / Syllabus / 划重点
 - `raw/textbook/`：英文原书 PDF / Reading
 
-### 2. 安装 HTML 出版外部 Skill（推荐）
+### 2. 安装 HTML 出版外部 Skills（推荐）
 ```bash
+npx skills add google-gemini/demolab --skill gemini-frontend-design
 npx skills add GoogleChrome/modern-web-guidance --skill modern-web-guidance
 ```
-同时在你的 Agent 环境中启用 `gemini-frontend-design`（用于最终 HTML 教辅排版）。
+这两个外部 Skill 分别负责出版物级前端审美与现代语义化 Web 最佳实践，`html-publisher` 会在生成最终 HTML 教辅时协同调用它们。
 
 ### 3. 配置云端 PaddleOCR（仅当有扫描件 / 复杂表格 PDF 时需要）
 ```bash

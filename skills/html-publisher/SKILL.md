@@ -10,8 +10,8 @@ description: >
 # HTML Publisher（纯静态出版级教辅网页）
 
 ## 1. 协同外部技能（生成前先激活）
-生成最终 HTML 时，**协同调用以下两个外部专业技能**以保证现代 Web 工程质量与排版水准：
-1. **`gemini-frontend-design`**（负责克制、高审美的出版物级视觉与排版细节）
+生成最终 HTML 时，**协同调用以下两个外部专业技能**（需先安装）以保证现代 Web 工程质量与排版水准：
+1. **`gemini-frontend-design`**（通过 `npx skills add google-gemini/demolab --skill gemini-frontend-design` 安装，来源：`google-gemini/demolab`，负责克制、高审美的出版物级视觉与排版细节）
 2. **`modern-web-guidance`**（通过 `npx skills add GoogleChrome/modern-web-guidance --skill modern-web-guidance` 安装，负责现代语义化 HTML/CSS 最佳实践）
 
 ## 2. 审美与编排锚点：`Tufte CSS` + `Financial Times` + `CFA SchweserNotes`
