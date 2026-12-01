@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional, Tuple
 OFFICIAL_JOB_URL = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs"
 DEFAULT_MODEL = "PaddleOCR-VL-1.5"
 PLACEHOLDER_TOKEN = "your_api_token_here"
+BLANK_PAGE = "（空白页：原文件此页没有内容）"
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 OFFICE_EXTS = {".docx", ".doc", ".pptx", ".ppt"}
@@ -223,6 +224,16 @@ def extract_pages_from_response(data: Dict[str, Any]) -> List[Tuple[int, str]]:
     return pages
 
 
+def _is_blank_page(item: Dict[str, Any]) -> bool:
+    pruned = item.get("prunedResult")
+    if not isinstance(pruned, dict):
+        return False
+    layout = pruned.get("layout_det_res")
+    if not isinstance(layout, dict) or not isinstance(layout.get("boxes"), list):
+        return False
+    return not layout["boxes"] and not pruned.get("parsing_res_list")
+
+
 def parse_job_jsonl(text: str) -> Tuple[List[Tuple[int, str]], Dict[str, str]]:
     """解析异步任务的 JSONL 结果：返回（连续编号的页, 图片相对路径 → 下载地址）。"""
     pages: List[Tuple[int, str]] = []
@@ -236,7 +247,10 @@ def parse_job_jsonl(text: str) -> Tuple[List[Tuple[int, str]], Dict[str, str]]:
             md_obj = item.get("markdown") if isinstance(item, dict) else None
             if not isinstance(md_obj, dict):
                 continue
-            pages.append((len(pages) + 1, str(md_obj.get("text") or "").strip()))
+            page_text = str(md_obj.get("text") or "").strip()
+            if not page_text and _is_blank_page(item):
+                page_text = BLANK_PAGE  # 版面检测一个块都没找到：是空白页，不是识别失败
+            pages.append((len(pages) + 1, page_text))
             for rel, url in (md_obj.get("images") or {}).items():
                 if isinstance(rel, str) and isinstance(url, str):
                     images[rel] = url

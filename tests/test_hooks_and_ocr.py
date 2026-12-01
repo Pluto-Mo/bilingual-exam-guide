@@ -538,6 +538,14 @@ class TestOcrIngestPipeline(unittest.TestCase):
         self.assertEqual(pages, [(1, "a"), (2, "b"), (3, "c")])
         self.assertEqual(sorted(images), ["imgs/a.jpg", "imgs/b.jpg", "imgs/c.jpg"])
 
+    def test_blank_page_is_told_apart_from_failed_recognition(self) -> None:
+        page = lambda boxes: {"markdown": {"text": ""}, "prunedResult": {"layout_det_res": {"boxes": boxes}, "parsing_res_list": []}}
+        text = json.dumps({"result": {"layoutParsingResults": [page([]), page([{"label": "image"}]), {"markdown": {"text": ""}}]}})
+        pages, _ = ocr_extract.parse_job_jsonl(text)
+        self.assertEqual([t for _, t in pages], [ocr_extract.BLANK_PAGE, "", ""])
+        rendered = ocr_extract.render_markdown("a.pdf", pages)
+        self.assertEqual(rendered.count("⚠️"), 2)
+
     def test_converted_documents_record_which_pdf_page_numbers_refer_to(self) -> None:
         rendered = ocr_extract.render_markdown("lec1.pptx", [(1, "x")], "_pdf/lec1.pdf")
         self.assertIn("page_numbers_refer_to: _pdf/lec1.pdf", rendered)
