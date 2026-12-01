@@ -12,6 +12,7 @@
 3. **口径优先级（严防超纲与幻觉）**
    - `raw/past-exams/`（真题与模板答案，定难度/考法/是否考计算/简答体量）
    - `>` `raw/slides/`（老师 PPT / 划重点 / Syllabus，定范围与口径）
+   - `>` `raw/notes/`（学长学姐的总结、题库整理；用来找考点线索和常见答法，可能有错，与以上冲突时以上为准）
    - `>` `raw/textbook/`（英文原书，补全上下文与原话）
    - `>` 外部知识补充（仅用于打比方帮助理解，必须标 `🟡`，绝不冒充考点）。
    - 核心事实与定义标注出处（如 `lec3 p.12` / `exam2025 q4`）；资料缺失处标 `⚠️`。
@@ -24,6 +25,7 @@
 raw/
 ├── past-exams/   # 往年真题与模板答案（最高口径标尺）
 ├── slides/       # 老师 PPT、Syllabus、复习重点
+├── notes/        # 学长学姐的总结、题库整理（二手资料）
 └── textbook/     # 英文原书 PDF / 讲义
 output/
 ├── parsed/       # OCR/文本提取后的原始 Markdown（不参与文风质检）
@@ -37,7 +39,7 @@ output/
 
 | 当用户想做……（含大白话） | 先读取并遵循 | 触发锚点概览 |
 | :--- | :--- | :--- |
-| 处理 PDF / 扫描件 / 识别表格公式 / 转 Markdown | `skills/source-ingest/SKILL.md` | 云端 PaddleOCR 提取、页码保留、数据隔离 |
+| 处理 PDF / Word / PPT / 扫描件 / 识别表格公式 / 转 Markdown | `skills/source-ingest/SKILL.md` | 云端 PaddleOCR 提取、页码保留、数据隔离 |
 | 看真题 / 划重点 / 考什么 / 梳理考点 / 英文关键词 / 简答模板 | `skills/exam-strategy/SKILL.md` | 真题标尺、SchweserNotes 编排、二语应试语言桥 |
 | 讲明白概念 / 整理章节讲义 / 易混对比 / 画传导图或矩阵 | `skills/study-guide-writer/SKILL.md` | SEC Plain English + 金字塔；Zelazny + Tufte 图表 |
 | 出 HTML / 做成网页 / 排成可打印讲义 | `skills/html-publisher/SKILL.md` | 协同 `gemini-frontend-design` + `modern-web-guidance`，Tufte CSS + FT 静态排版 |

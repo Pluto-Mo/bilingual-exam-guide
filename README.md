@@ -11,7 +11,7 @@
 - **提前讲透背景**：不用每次开新对话重复交代“我是中外项目、英文考试、偏选择和简答论述、别给我出背诵打卡”。
 - **渐进式披露（Progressive Disclosure）**：根 `AGENTS.md` 严控在 100 行以内，4 个专属 Skills 按任务按需激活，文风、策略、OCR、前端锚点互不污染。
 - **高信噪比确定性 Hooks**：默认静默（Silent on Pass），仅在误改 `raw/`、教辅混入 AI 废话/丢失英文术语、或 HTML 越界加入教练交互/花哨渐变时精准报行号打回。
-- **零重型本地依赖**：扫描版真题与复杂表格通过**云端 PaddleOCR API**（填 Key 即用）高保真还原，无需折腾本地 CUDA 环境。
+- **不用本地跑模型**：真题、PPT、Word 讲义统一通过**云端 PaddleOCR API**（填 Token 即用）高保真还原，无需折腾本地 CUDA 环境。
 
 ---
 
@@ -25,6 +25,7 @@ cd my-course-exam
 把本门课的资料放进 `raw/`（只读目录）：
 - `raw/past-exams/`：往年真题 & 模板答案（**最重要，用来定标尺**）
 - `raw/slides/`：老师 PPT / Syllabus / 划重点
+- `raw/notes/`：学长学姐的总结、题库整理（二手资料，可能有错）
 - `raw/textbook/`：英文原书 PDF / Reading
 
 ### 2. 安装 HTML 出版外部 Skills（推荐）
@@ -34,15 +35,16 @@ npx skills add GoogleChrome/modern-web-guidance --skill modern-web-guidance
 ```
 这两个外部 Skill 分别负责出版物级前端审美与现代语义化 Web 最佳实践，`html-publisher` 会在生成最终 HTML 教辅时协同调用它们。
 
-### 3. 配置云端 PaddleOCR（仅当有扫描件 / 复杂表格 PDF 时需要）
+### 3. 配置云端 PaddleOCR
 ```bash
 cp .env.example .env
-# 在 .env 中填入你的 PADDLE_OCR_API_URL 和 PADDLE_OCR_TOKEN
+# 在 .env 中填入你的 PADDLE_OCR_TOKEN（飞桨 AI Studio 访问令牌），只需要这一项
 ```
+PDF、图片、Word、PowerPoint 都走这条解析链路。Word / PowerPoint 需要本机装有 LibreOffice（macOS：`brew install --cask libreoffice`），脚本会先把它们转成 PDF 再解析。
 
 ### 4. 直接说大白话开始干活
 打开 Claude Code 或 Antigravity（本模板只针对这两个 Agent 适配与验证），按你当下的需求直接聊即可：
-- 「帮我把 `raw/past-exams` 里那几份扫描版真题用 OCR 转成文字」
+- 「帮我把 `raw/` 里的资料全部解析成文字」
 - 「先扫一下往年卷和 PPT，定一下这门课的标尺，把高频英文触发词拎出来」
 - 「按教辅标准把第 3 章讲明白，重点对比一下那几个容易考混淆的概念，配一张传导图」
 - 「把整理好的这几章内容编成一份简洁、可打印的 HTML 教辅」

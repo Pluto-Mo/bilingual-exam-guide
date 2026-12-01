@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -500,6 +501,76 @@ class TestAntigravityLintInjection(unittest.TestCase):
                 text=True, capture_output=True, check=False,
             )
             self.assertEqual((res.returncode, res.stdout.strip(), res.stderr), (0, "{}", ""), msg=command)
+
+
+class TestOcrIngestPipeline(unittest.TestCase):
+    def test_token_alone_selects_official_async_endpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".env").write_text("PADDLE_OCR_TOKEN=abc\n", encoding="utf-8")
+            env = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("PADDLE_OCR_")}
+            try:
+                url, token, model = ocr_extract.get_config(Path(tmp))
+            finally:
+                os.environ.update(env)
+        self.assertEqual((url, token, model), (ocr_extract.OFFICIAL_JOB_URL, "abc", ocr_extract.DEFAULT_MODEL))
+        self.assertTrue(ocr_extract.is_job_api(url))
+        self.assertFalse(ocr_extract.is_job_api("https://x.aistudio-app.com/layout-parsing"))
+
+    def test_collects_office_files_and_skips_lock_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("a.docx", "b.pptx", "c.pdf", "~$a.docx", "notes.txt", ".gitkeep"):
+                (Path(tmp) / name).write_bytes(b"x")
+            found = [p.name for p in ocr_extract.collect_files(Path(tmp))]
+        self.assertEqual(found, ["a.docx", "b.pptx", "c.pdf"])
+
+    def test_same_stem_in_different_folders_gets_distinct_outputs(self) -> None:
+        files = [Path("raw/past-exams/2025.pdf"), Path("raw/slides/2025.pptx"), Path("raw/slides/lec1.pptx")]
+        names = ocr_extract.assign_output_names(files)
+        self.assertEqual(names[files[2]], "lec1")
+        self.assertEqual(len(set(names.values())), 3)
+        self.assertEqual(names[files[0]], "past-exams__2025")
+
+    def test_job_jsonl_pages_are_numbered_across_lines(self) -> None:
+        line = lambda *texts: json.dumps({"result": {"layoutParsingResults": [
+            {"markdown": {"text": t, "images": {f"imgs/{t}.jpg": f"https://example.invalid/{t}"}}} for t in texts
+        ]}})
+        pages, images = ocr_extract.parse_job_jsonl(line("a", "b") + "\n\n" + line("c") + "\n")
+        self.assertEqual(pages, [(1, "a"), (2, "b"), (3, "c")])
+        self.assertEqual(sorted(images), ["imgs/a.jpg", "imgs/b.jpg", "imgs/c.jpg"])
+
+    def test_converted_documents_record_which_pdf_page_numbers_refer_to(self) -> None:
+        rendered = ocr_extract.render_markdown("lec1.pptx", [(1, "x")], "_pdf/lec1.pdf")
+        self.assertIn("page_numbers_refer_to: _pdf/lec1.pdf", rendered)
+        self.assertIn("<!-- source: lec1.pptx | p.1 -->", rendered)
+
+    def test_image_links_point_into_assets_folder(self) -> None:
+        text = '<img src="imgs/a.jpg"> ![](imgs/a.jpg)'
+        out = ocr_extract.relink_images(text, {"imgs/a.jpg": "u"}, "lec1.assets")
+        self.assertEqual(out, '<img src="lec1.assets/imgs/a.jpg"> ![](lec1.assets/imgs/a.jpg)')
+
+    def test_repack_recovers_archive_with_bad_member_crc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            broken, fixed = Path(tmp) / "broken.docx", Path(tmp) / "fixed.docx"
+            with zipfile.ZipFile(broken, "w", zipfile.ZIP_STORED) as z:
+                z.writestr("word/document.xml", "<doc/>")
+                z.writestr("word/media/image1.png", b"PNGDATA-PNGDATA")
+            data = bytearray(broken.read_bytes())
+            data[data.index(b"PNGDATA")] ^= 0xFF  # 改坏图片内容，使其与记录的 CRC 不符
+            broken.write_bytes(bytes(data))
+            with self.assertRaises(zipfile.BadZipFile):
+                zipfile.ZipFile(broken).read("word/media/image1.png")
+            self.assertTrue(ocr_extract.repack_office_zip(broken, fixed))
+            with zipfile.ZipFile(fixed) as z:
+                self.assertIsNone(z.testzip())
+                self.assertEqual(z.read("word/document.xml"), b"<doc/>")
+
+    def test_multipart_body_carries_fields_and_file(self) -> None:
+        body, content_type = ocr_extract.build_multipart({"model": "M"}, "upload.pdf", b"%PDF")
+        boundary = content_type.split("boundary=")[1]
+        self.assertTrue(body.endswith(f"--{boundary}--\r\n".encode()))
+        self.assertIn(b'name="model"\r\n\r\nM\r\n', body)
+        self.assertIn(b'filename="upload.pdf"', body)
+        self.assertIn(b"\r\n\r\n%PDF\r\n", body)
 
 
 if __name__ == "__main__":

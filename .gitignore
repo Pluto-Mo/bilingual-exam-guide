@@ -9,6 +9,8 @@ raw/slides/*
 !raw/slides/.gitkeep
 raw/textbook/*
 !raw/textbook/.gitkeep
+raw/notes/*
+!raw/notes/.gitkeep
 output/parsed/*
 !output/parsed/.gitkeep
 output/guides/*
