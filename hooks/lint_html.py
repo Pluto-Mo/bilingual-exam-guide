@@ -11,11 +11,11 @@
 
 from __future__ import annotations
 
-import json
 import re
-import sys
 from pathlib import Path
 from typing import List, Tuple
+
+from hook_io import read_event, report
 
 COACH_PATTERNS: List[Tuple[re.Pattern[str], str]] = [
     (re.compile(r"背诵模式|遮罩模式|一键遮罩"), "禁止添加教练式「背诵/遮罩模式」交互"),
@@ -28,14 +28,6 @@ GRADIENT_RE = re.compile(r"(?:linear|radial|conic)-gradient\s*\(", re.IGNORECASE
 PRINT_MEDIA_RE = re.compile(r"@media\s+print\b", re.IGNORECASE)
 ANCHOR_NAV_RE = re.compile(r'href\s*=\s*["\']#[^"\']+["\']', re.IGNORECASE)
 
-
-def extract_target_path(payload: dict) -> str:
-    tool_input = payload.get("tool_input") or {}
-    for key in ("file_path", "path", "Path", "target_file"):
-        val = tool_input.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-    return ""
 
 
 def lint_html(content: str) -> Tuple[List[str], List[str]]:
@@ -59,37 +51,26 @@ def lint_html(content: str) -> Tuple[List[str], List[str]]:
 
 
 def main() -> int:
-    if len(sys.argv) > 1:
-        target = sys.argv[1]
-    else:
-        raw_stdin = sys.stdin.read().strip()
-        if not raw_stdin:
-            return 0
-        try:
-            payload = json.loads(raw_stdin)
-        except json.JSONDecodeError:
-            return 0
-        target = extract_target_path(payload)
-
-    if not target:
+    event = read_event()
+    if event is None:
         return 0
-    path = Path(target)
-    if path.suffix.lower() not in {".html", ".htm"} or not path.is_file():
-        return 0
+    path = Path(event.path) if event.path else None
+    if path is not None and not path.is_absolute() and event.cwd:
+        path = Path(event.cwd) / path
+    if path is None or path.suffix.lower() not in {".html", ".htm"} or not path.is_file():
+        return report(event, "", False, "lint_html")
 
     blocks, warns = lint_html(path.read_text(encoding="utf-8"))
     if not blocks and not warns:
-        return 0
+        return report(event, "", False, "lint_html")
 
-    lines = [f"[lint_html] {target} 检出 {len(blocks)} 项红线、{len(warns)} 项建议："]
+    lines = [f"[lint_html] {event.path} 检出 {len(blocks)} 项红线、{len(warns)} 项建议："]
     for b in blocks:
         lines.append(f"  [必须修改] {b}")
     for w in warns:
         lines.append(f"  [建议补充] {w}")
 
-    code = 2 if blocks else 0
-    print("\n".join(lines), file=sys.stderr if code else sys.stdout)
-    return code
+    return report(event, "\n".join(lines), bool(blocks), "lint_html")
 
 
 if __name__ == "__main__":

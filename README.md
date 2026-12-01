@@ -41,11 +41,28 @@ cp .env.example .env
 ```
 
 ### 4. 直接说大白话开始干活
-打开 Claude Code / Antigravity / Cursor / Codex，按你当下的需求直接聊即可：
+打开 Claude Code 或 Antigravity（本模板只针对这两个 Agent 适配与验证），按你当下的需求直接聊即可：
 - 「帮我把 `raw/past-exams` 里那几份扫描版真题用 OCR 转成文字」
 - 「先扫一下往年卷和 PPT，定一下这门课的标尺，把高频英文触发词拎出来」
 - 「按教辅标准把第 3 章讲明白，重点对比一下那几个容易考混淆的概念，配一张传导图」
 - 「把整理好的这几章内容编成一份简洁、可打印的 HTML 教辅」
+
+---
+
+## Hooks 在两个 Agent 里的生效方式
+
+三项检查在两个 Agent 里都由 Hook 自动执行，不依赖 Agent 自觉，`AGENTS.md` 里也没有「记得跑质检」这类指令。
+
+| 能力 | Claude Code | Antigravity |
+| :--- | :--- | :--- |
+| `raw/` 只读保护（写文件 + Shell 命令） | 写入前拦截 | 写入前拦截 |
+| 教辅 / HTML 质检 | 写入后立即回传给模型 | 写入后暂存，下一次模型调用前作为系统消息注入 |
+
+两边模型看到的质检内容相同：阻塞项标「必须修改」，提醒项不阻塞；通过时不向上下文写入任何内容。配置分别在 `.claude/settings.json` 和 `.agents/hooks.json`。
+
+Shell 命令的 `raw/` 保护是静态识别（`rm`、`mv`、重定向、`sed -i`、`git clean -x` 等常见写法），防误操作，不防蓄意绕过。
+
+你也可以手动检查某个文件：`python3 hooks/lint_guide.py output/guides/ch3.md`。
 
 ---
 
@@ -57,6 +74,8 @@ cp .env.example .env
 npx skills add Pluto-Mo/bilingual-exam-guide
 ```
 
+单独安装只带走 Skills，不包含 Hooks 和 `AGENTS.md`；要完整的只读保护与质检，请克隆整个模板。
+
 ---
 
 ## 仓库结构
@@ -64,8 +83,9 @@ npx skills add Pluto-Mo/bilingual-exam-guide
 ```text
 bilingual-exam-guide/
 ├── AGENTS.md                        # 根入口（< 100 行）：背景、铁律、Skill 路由
-├── .claude/settings.json            # 挂载 3 个确定性 Hooks
-├── .agents/skills -> ../skills      # 兼容通用 Agent 自动发现
+├── .claude/settings.json            # Claude Code：挂载 3 个确定性 Hooks
+├── .agents/hooks.json               # Antigravity：挂载同样的 3 个确定性 Hooks
+├── .agents/skills -> ../skills      # 兼容 Antigravity 自动发现
 ├── .claude/skills -> ../skills      # 兼容 Claude Code 自动发现
 ├── skills/
 │   ├── source-ingest/               # 源文件处理 + scripts/ocr_extract.py（云端 PaddleOCR）
@@ -73,9 +93,11 @@ bilingual-exam-guide/
 │   ├── study-guide-writer/          # SEC Plain English + 金字塔 + Zelazny/Tufte 图表
 │   └── html-publisher/              # 协同前端 Skills 输出 Tufte CSS + FT 静态教辅
 ├── hooks/
-│   ├── protect_raw.py               # PreToolUse：保护 raw/ 只读
+│   ├── hook_io.py                   # 三个 Hook 共用：兼容 Claude Code / Antigravity / 命令行三种调用
+│   ├── protect_raw.py               # PreToolUse：保护 raw/ 只读（含 Shell 命令）
 │   ├── lint_guide.py                # PostToolUse：STC 拆解版双语教辅 Linter
-│   └── lint_html.py                 # PostToolUse：HTML 出版物边界门禁
+│   ├── lint_html.py                 # PostToolUse：HTML 出版物边界门禁
+│   └── flush_findings.py            # Antigravity PreInvocation：把暂存的质检结果注入给模型
 ├── raw/                             # 原始资料只读区
 ├── output/                          # 解析结果、Markdown 教辅、最终 HTML
 └── tests/                           # Hook 与脚本单元测试
