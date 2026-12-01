@@ -17,14 +17,6 @@
    - 核心事实与定义标注出处（如 `lec3 p.12` / `exam2025 q4`）；资料缺失处标 `⚠️`。
 4. **`raw/` 严格只读**
    - 永不修改 `raw/` 下任何文件；所有解析结果、教辅正文与 HTML 均写入 `output/`。
-5. **写完必须过质检**
-   - Claude Code 在每次写入后自动运行质检并把结果回传，无需手动执行。
-   - Antigravity 无法把写入后的质检结果回传给你：每次写完或改完 `output/guides/*.md`、`output/html/*.html`，必须自己运行对应命令，修到没有「必须修改」项为止：
-     ```bash
-     python3 hooks/lint_guide.py output/guides/<文件>.md
-     python3 hooks/lint_html.py output/html/<文件>.html
-     ```
-   - 无输出即通过；「建议」类提醒顺手能改就改，不必为此单独返工。
 
 ## 目录约定
 

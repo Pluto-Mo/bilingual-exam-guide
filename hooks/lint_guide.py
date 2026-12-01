@@ -278,16 +278,16 @@ def format_report(file_path: str, findings: List[Finding]) -> Tuple[bool, str]:
 def main() -> int:
     event = read_event()
     if event is None or not event.path or not should_lint(event.path):
-        return report(event, "", False) if event else 0
+        return report(event, "", False, "lint_guide") if event else 0
 
     path = Path(event.path)
     if not path.is_absolute() and event.cwd:
         path = Path(event.cwd) / path
     if not path.is_file():
-        return report(event, "", False)
+        return report(event, "", False, "lint_guide")
 
     blocking, text = format_report(event.path, lint_markdown(path.read_text(encoding="utf-8")))
-    return report(event, text, blocking)
+    return report(event, text, blocking, "lint_guide")
 
 
 if __name__ == "__main__":

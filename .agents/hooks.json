@@ -4,13 +4,23 @@
       {
         "matcher": "write_file|edit_file|run_command",
         "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ../hooks/protect_raw.py",
-            "timeout": 10
-          }
+          { "type": "command", "command": "python3 ../hooks/protect_raw.py", "timeout": 10 }
         ]
       }
+    ]
+  },
+  "lint": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          { "type": "command", "command": "python3 ../hooks/lint_guide.py", "timeout": 10 },
+          { "type": "command", "command": "python3 ../hooks/lint_html.py", "timeout": 10 }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      { "type": "command", "command": "python3 ../hooks/flush_findings.py", "timeout": 10 }
     ]
   }
 }

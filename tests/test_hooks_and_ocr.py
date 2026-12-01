@@ -420,5 +420,87 @@ class TestLintHtmlChannels(unittest.TestCase):
             self.assertIn("HTML-PRINT", json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"])
 
 
+class TestAntigravityLintInjection(unittest.TestCase):
+    """Antigravity：PostToolUse 暂存质检结果，PreInvocation 注入给模型。"""
+
+    BAD = "总而言之，央行降息会对投资（Investment）进行分析（lec1 p.1）。\n"
+    GOOD = "央行降息降低借贷成本，刺激投资（Investment）（lec1 p.1）。\n"
+
+    def setUp(self) -> None:
+        self.conversation = f"test-{os.getpid()}-{self.id()}"
+        self.addCleanup(self.flush)
+
+    def post_write(self, path: Path, conversation: str = "") -> None:
+        res = run_hook(f"{'lint_html' if path.suffix == '.html' else 'lint_guide'}.py", {
+            "hookEventName": "PostToolUse", "conversationId": conversation or self.conversation,
+            "cwd": str(path.parent), "workspacePaths": [str(path.parent)], "error": "",
+            "toolCall": {"id": "c1", "name": "write_file", "args": {"Path": str(path), "Content": "…"}},
+        })
+        self.assertEqual((res.returncode, res.stdout.strip(), res.stderr), (0, "{}", ""))
+
+    def flush(self, conversation: str = "") -> dict:
+        res = run_hook("flush_findings.py", {
+            "hookEventName": "PreInvocation", "conversationId": conversation or self.conversation,
+            "invocationNum": 1, "initialNumSteps": 3,
+        })
+        self.assertEqual((res.returncode, res.stderr), (0, ""))
+        return json.loads(res.stdout)
+
+    def test_findings_are_injected_once_before_next_model_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_guide(tmp, self.BAD)
+            self.post_write(path)
+            steps = self.flush()["injectSteps"]
+            self.assertEqual(len(steps), 1)
+            message = steps[0]["systemMessage"]["systemMessage"]
+            self.assertIn("STC-1.7", message)
+            self.assertIn("必须修改", message)
+            self.assertEqual(self.flush(), {})
+
+    def test_clean_file_injects_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.post_write(write_guide(tmp, self.GOOD))
+            self.assertEqual(self.flush(), {})
+
+    def test_fix_before_flush_clears_stale_finding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_guide(tmp, self.BAD)
+            self.post_write(path)
+            path.write_text(self.GOOD, encoding="utf-8")
+            self.post_write(path)
+            self.assertEqual(self.flush(), {})
+
+    def test_findings_stay_within_their_conversation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.post_write(write_guide(tmp, self.BAD))
+            self.assertEqual(self.flush(self.conversation + "-other"), {})
+            self.assertIn("injectSteps", self.flush())
+
+    def test_guide_and_html_findings_are_both_delivered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            guide = write_guide(tmp, self.BAD)
+            page = Path(tmp) / "index.html"
+            page.write_text("<html><body><form></form></body></html>", encoding="utf-8")
+            self.post_write(guide)
+            self.post_write(page)
+            message = self.flush()["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("[lint_guide]", message)
+            self.assertIn("[lint_html]", message)
+
+    def test_hooks_json_wires_lint_and_flush_from_agents_dir(self) -> None:
+        hooks = json.loads((REPO_ROOT / ".agents" / "hooks.json").read_text(encoding="utf-8"))["lint"]
+        post = hooks["PostToolUse"][0]
+        self.assertEqual(post["matcher"], "write_file|edit_file")
+        commands = [h["command"] for h in post["hooks"]] + [h["command"] for h in hooks["PreInvocation"]]
+        self.assertEqual(len(commands), 3)
+        payload = json.dumps({"hookEventName": "PreInvocation", "conversationId": self.conversation})
+        for command in commands:
+            res = subprocess.run(
+                command, shell=True, cwd=REPO_ROOT / ".agents", input=payload,
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual((res.returncode, res.stdout.strip(), res.stderr), (0, "{}", ""), msg=command)
+
+
 if __name__ == "__main__":
     unittest.main()

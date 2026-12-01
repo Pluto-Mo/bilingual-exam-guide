@@ -51,15 +51,18 @@ cp .env.example .env
 
 ## Hooks 在两个 Agent 里的生效方式
 
+三项检查在两个 Agent 里都由 Hook 自动执行，不依赖 Agent 自觉，`AGENTS.md` 里也没有「记得跑质检」这类指令。
+
 | 能力 | Claude Code | Antigravity |
 | :--- | :--- | :--- |
-| `raw/` 只读保护（写文件 + Shell 命令） | Hook 自动拦截 | Hook 自动拦截 |
-| 教辅 / HTML 质检的阻塞项 | 写入后自动打回 | Agent 按 `AGENTS.md` 约定运行命令行自检 |
-| 教辅 / HTML 质检的提醒项 | 写入后自动回传，不阻塞 | 同上 |
+| `raw/` 只读保护（写文件 + Shell 命令） | 写入前拦截 | 写入前拦截 |
+| 教辅 / HTML 质检 | 写入后立即回传给模型 | 写入后暂存，下一次模型调用前作为系统消息注入 |
 
-Antigravity 的写入后 Hook 没有把结果回传给 Agent 的通道，所以质检在那一侧靠 `AGENTS.md` 的规则触发，不是强制的。Shell 命令的 `raw/` 保护是静态识别（`rm`、`mv`、重定向、`sed -i`、`git clean -x` 等常见写法），防误操作，不防蓄意绕过。
+两边模型看到的质检内容相同：阻塞项标「必须修改」，提醒项不阻塞；通过时不向上下文写入任何内容。配置分别在 `.claude/settings.json` 和 `.agents/hooks.json`。
 
-你也可以随时手动自检：`python3 hooks/lint_guide.py output/guides/ch3.md`。
+Shell 命令的 `raw/` 保护是静态识别（`rm`、`mv`、重定向、`sed -i`、`git clean -x` 等常见写法），防误操作，不防蓄意绕过。
+
+你也可以手动检查某个文件：`python3 hooks/lint_guide.py output/guides/ch3.md`。
 
 ---
 
@@ -81,7 +84,7 @@ npx skills add Pluto-Mo/bilingual-exam-guide
 bilingual-exam-guide/
 ├── AGENTS.md                        # 根入口（< 100 行）：背景、铁律、Skill 路由
 ├── .claude/settings.json            # Claude Code：挂载 3 个确定性 Hooks
-├── .agents/hooks.json               # Antigravity：挂载 raw/ 只读保护
+├── .agents/hooks.json               # Antigravity：挂载同样的 3 个确定性 Hooks
 ├── .agents/skills -> ../skills      # 兼容 Antigravity 自动发现
 ├── .claude/skills -> ../skills      # 兼容 Claude Code 自动发现
 ├── skills/
@@ -93,7 +96,8 @@ bilingual-exam-guide/
 │   ├── hook_io.py                   # 三个 Hook 共用：兼容 Claude Code / Antigravity / 命令行三种调用
 │   ├── protect_raw.py               # PreToolUse：保护 raw/ 只读（含 Shell 命令）
 │   ├── lint_guide.py                # PostToolUse：STC 拆解版双语教辅 Linter
-│   └── lint_html.py                 # PostToolUse：HTML 出版物边界门禁
+│   ├── lint_html.py                 # PostToolUse：HTML 出版物边界门禁
+│   └── flush_findings.py            # Antigravity PreInvocation：把暂存的质检结果注入给模型
 ├── raw/                             # 原始资料只读区
 ├── output/                          # 解析结果、Markdown 教辅、最终 HTML
 └── tests/                           # Hook 与脚本单元测试

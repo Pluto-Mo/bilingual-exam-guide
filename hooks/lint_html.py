@@ -58,11 +58,11 @@ def main() -> int:
     if path is not None and not path.is_absolute() and event.cwd:
         path = Path(event.cwd) / path
     if path is None or path.suffix.lower() not in {".html", ".htm"} or not path.is_file():
-        return report(event, "", False)
+        return report(event, "", False, "lint_html")
 
     blocks, warns = lint_html(path.read_text(encoding="utf-8"))
     if not blocks and not warns:
-        return report(event, "", False)
+        return report(event, "", False, "lint_html")
 
     lines = [f"[lint_html] {event.path} 检出 {len(blocks)} 项红线、{len(warns)} 项建议："]
     for b in blocks:
@@ -70,7 +70,7 @@ def main() -> int:
     for w in warns:
         lines.append(f"  [建议补充] {w}")
 
-    return report(event, "\n".join(lines), bool(blocks))
+    return report(event, "\n".join(lines), bool(blocks), "lint_html")
 
 
 if __name__ == "__main__":
