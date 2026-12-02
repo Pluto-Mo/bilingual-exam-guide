@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -579,6 +580,166 @@ class TestOcrIngestPipeline(unittest.TestCase):
         self.assertIn(b'name="model"\r\n\r\nM\r\n', body)
         self.assertIn(b'filename="upload.pdf"', body)
         self.assertIn(b"\r\n\r\n%PDF\r\n", body)
+
+
+FIXTURES = REPO_ROOT / "tests" / "fixtures"
+STEM = "> " + "There are ten bonds in a basket and each bond defaults with the same probability every year. " * 2
+
+
+class TestThreeBookStructure(unittest.TestCase):
+    def rules(self, text: str, kind: str) -> dict:
+        return {f.rule: f.level for f in lint_guide.lint_markdown(text, kind)}
+
+    def test_kind_comes_from_directory(self) -> None:
+        self.assertEqual(lint_guide.guide_kind("output/guides/lecture/02-credit.md"), "lecture")
+        self.assertEqual(lint_guide.guide_kind("output/guides/practice/02.md"), "practice")
+        self.assertEqual(lint_guide.guide_kind("output/guides/02-credit.md"), "")
+
+    def test_sample_cards_pass_cleanly(self) -> None:
+        lecture = (FIXTURES / "lecture_card.md").read_text(encoding="utf-8")
+        practice = (FIXTURES / "practice_card.md").read_text(encoding="utf-8")
+        self.assertEqual([f for f in lint_guide.lint_markdown(lecture, "lecture") if f.level == "BLOCK"], [])
+        self.assertEqual([f for f in lint_guide.lint_markdown(practice, "practice") if f.level == "BLOCK"], [])
+
+    def test_stem_without_on_demand_translation_blocks(self) -> None:
+        self.assertEqual(self.rules(f"### 真题 1\n\n{STEM}\n\n译文：篮子里有十只债券。\n", "lecture").get("BILINGUAL-02"), "BLOCK")
+        ok = f'### 真题 1\n\n{STEM}\n\n<details class="stem-translation">\n<summary>看译文</summary>\n\n1. 译文\n\n</details>\n'
+        self.assertNotIn("BILINGUAL-02", self.rules(ok, "lecture"))
+
+    def test_english_sample_answer_is_not_a_stem(self) -> None:
+        self.assertNotIn("BILINGUAL-02", self.rules(f"### 示范答案\n\n{STEM}\n", "lecture"))
+        self.assertNotIn("BILINGUAL-02", self.rules(f"### 真题\n\n{STEM}\n", ""))
+
+    def test_identify_and_compute_shorthand_blocks(self) -> None:
+        text = (f'### 真题 1\n\n{STEM}\n\n<details class="stem-translation">\n<summary>看译文</summary>\n1. 译文\n</details>\n\n'
+                "- **识别**：同质独立 → 二项分布。\n- **计算**：$P = 0.3151$。\n")
+        self.assertEqual(self.rules(text, "lecture").get("ZEROBASE-01"), "BLOCK")
+
+    def test_practice_needs_hidden_solution_and_clean_stem(self) -> None:
+        self.assertEqual(self.rules(f"### 题 1\n\n{STEM}\n", "practice").get("PRACTICE-01"), "BLOCK")
+        marked = f'### 题 1\n\n> There are <mark class="cue-data">10 bonds</mark>.\n\n<details class="drill-solution">\n<summary>答案</summary>\n0.3151\n</details>\n'
+        self.assertEqual(self.rules(marked, "practice").get("PRACTICE-02"), "BLOCK")
+
+    def test_study_schedule_blocks_but_weights_pass(self) -> None:
+        self.assertEqual(self.rules("## 安排\n\n第 1 天：复习流动性风险。\n", "map").get("COACH-01"), "BLOCK")
+        self.assertNotIn("COACH-01", self.rules("## 权重\n\n必拿：二项分布，四套卷里出现三次。⚠️ 无原卷截图。\n", "map"))
+
+    def test_map_must_not_annotate_stems(self) -> None:
+        text = '## 考点\n\n> There are <mark class="cue-data">10 bonds</mark>.\n\n⚠️ 无截图\n'
+        self.assertEqual(self.rules(text, "map").get("MAP-02"), "BLOCK")
+        self.assertNotIn("MAP-02", self.rules(text, "lecture"))
+
+    def test_map_keeps_trigger_table_and_solving_out_and_errata_last(self) -> None:
+        self.assertEqual(self.rules("## 四、二语应试语言桥：触发词表\n\n⚠️\n", "map").get("MAP-03"), "BLOCK")
+        self.assertEqual(self.rules("## 表\n\n| 符号 | 含义 |\n| :-- | :-- |\n\n⚠️\n", "map").get("MAP-02"), "BLOCK")
+        errata = "## 附录 B：口径冲突与原卷勘误\n\n⚠️ 见下。\n"
+        found = {f.rule for f in lint_guide.lint_markdown(errata, "map", is_last_file=False)}
+        self.assertIn("MAP-04", found)
+        self.assertNotIn("MAP-04", self.rules(errata, "map"))
+
+    def test_lecture_card_needs_route_diagram(self) -> None:
+        card = (FIXTURES / "lecture_card.md").read_text(encoding="utf-8")
+        self.assertNotIn("LECTURE-01", self.rules(card, "lecture"))
+        self.assertEqual(self.rules(re.sub(r"```mermaid.*?```", "", card, flags=re.S), "lecture").get("LECTURE-01"), "BLOCK")
+
+    def test_translation_must_not_repeat_english(self) -> None:
+        text = ('<details class="stem-translation">\n<summary>看译文</summary>\n\n'
+                "1. *The probability of any one bond defaulting is completely independent of the others.* → 互相独立。\n\n</details>\n")
+        self.assertEqual(self.rules(text, "practice").get("BILINGUAL-03"), "BLOCK")
+
+    def test_translation_lines_skip_style_rules(self) -> None:
+        long_line = "1. " + "这是一句很长的逐句对照译文" * 6
+        text = f'<details class="stem-translation">\n<summary>看译文</summary>\n\n{long_line}\n\n</details>\n'
+        self.assertNotIn("STC-2.1", self.rules(text, "lecture"))
+
+
+class TestLintHtmlWebGuidance(unittest.TestCase):
+    def setUp(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "hooks"))
+        import lint_html
+        self.lint = lint_html.lint_html
+
+    BASE = '<style>@media print{}</style><nav><a href="#a">a</a></nav>'
+
+    def test_title_tooltip_and_inline_handler_block(self) -> None:
+        blocks, _ = self.lint(self.BASE + '<abbr title="Loss Given Default">LGD</abbr><button onclick="window.print()">打印</button>')
+        self.assertTrue(any("HTML-MWG-TOOLTIP" in b for b in blocks))
+        self.assertTrue(any("HTML-MWG-HANDLER" in b for b in blocks))
+
+    def test_details_popover_and_dialog_form_pass(self) -> None:
+        html = (self.BASE + '<button popovertarget="print-menu">打印 / 导出 PDF</button><nav><details><summary>第 1 章</summary><a href="#s1">1.1</a></details></nav>'
+                '<figure class="exam-stem"><blockquote lang="en">Q</blockquote></figure>'
+                '<details class="stem-translation"><summary>看译文</summary><p>译</p></details>'
+                '<button type="button" popovertarget="g1">?</button><div id="g1" popover>注</div>'
+                '<dialog><form method="dialog"><button>关闭</button></form></dialog>'
+                '<img src="shots/q4.png" alt="Q4 原卷" width="1190" height="377">'
+                '<style>.wrap{mask-image:linear-gradient(to right, black, transparent)}</style>')
+        self.assertEqual(self.lint(html), ([], []))
+
+    def test_stem_without_translation_toggle_blocks(self) -> None:
+        blocks, _ = self.lint(self.BASE + '<figure class="exam-stem"><blockquote lang="en">Q</blockquote></figure>')
+        self.assertTrue(any("HTML-BILINGUAL-TOGGLE" in b for b in blocks))
+
+    def test_answer_inputs_and_heading_in_summary_block(self) -> None:
+        blocks, _ = self.lint(self.BASE + '<input type="radio" name="q1"><details><summary><h3>题</h3></summary></details>')
+        self.assertTrue(any("作答输入框" in b for b in blocks))
+        self.assertTrue(any("HTML-MWG-SUMMARY" in b for b in blocks))
+
+    def test_unrendered_formula_source_blocks(self) -> None:
+        blocks, _ = self.lint(self.BASE + r"<p>权重：$\frac{$720,000}{$3,000,000,000}$</p>")
+        self.assertTrue(any("HTML-MATH" in b for b in blocks))
+        ok = self.BASE + r"<p><math><mfrac><mn>1</mn><mn>2</mn></mfrac><annotation>\frac{1}{2}</annotation></math></p><code>\frac</code>"
+        self.assertEqual(self.lint(ok)[0], [])
+
+    def test_brand_sticky_stem_and_map_boundary(self) -> None:
+        import lint_html
+        stem = '<figure class="exam-stem"><blockquote lang="en">Q</blockquote></figure><details class="stem-translation"><summary>译</summary></details>'
+        blocks, warns = lint_html.lint_html(self.BASE + "<h1>ECON101 应试教辅</h1>" + stem, "ECON101-lecture.html")
+        self.assertTrue(any("HTML-BRAND" in b for b in blocks))
+        self.assertTrue(any("HTML-STICKY-STEM" in b for b in blocks))
+        self.assertTrue(any("HTML-TOP-PRINT" in w for w in warns))
+        good = (self.BASE + '<style>.stem-pin-panel{position: sticky}</style><button popovertarget="print-menu">打印 / 导出 PDF</button>'
+                '<nav><details><summary>第 1 章</summary><a href="#s1">1.1</a></details></nav>'
+                '<div class="question-card-stage">' + stem + "</div>")
+        self.assertEqual(lint_html.lint_html(good, "ECON101-lecture.html"), ([], []))
+        blocks, _ = lint_html.lint_html(self.BASE + '<mark class="cue-trigger">x</mark>', "ECON101-map.html")
+        self.assertTrue(any("HTML-MAP-BOUNDARY" in b for b in blocks))
+
+    def test_image_without_dimensions_warns(self) -> None:
+        _, warns = self.lint(self.BASE + '<img src="a.png" alt="x">')
+        self.assertTrue(any("HTML-MWG-IMG" in w for w in warns))
+
+
+class TestPageShots(unittest.TestCase):
+    def setUp(self) -> None:
+        import page_shots
+        self.ps = page_shots
+        self.xhtml = ('<page width="600" height="800">'
+                      '<word xMin="72" yMin="80" xMax="118" yMax="92">Question</word><word xMin="121" yMin="80" xMax="131" yMax="92">4:</word>'
+                      '<word xMin="72" yMin="100" xMax="100" yMax="112">There</word>'
+                      '<word xMin="72" yMin="400" xMax="118" yMax="412">Question</word><word xMin="121" yMin="400" xMax="131" yMax="412">5:</word>'
+                      '<word xMin="72" yMin="700" xMax="100" yMax="712">End</word></page>')
+
+    def test_crops_between_two_questions(self) -> None:
+        height, words = self.ps.parse_bbox(self.xhtml)
+        top, bottom = self.ps.crop_range(height, words, "Question 4", "Question 5")
+        self.assertAlmostEqual(top, 80 / 800 - self.ps.MARGIN)
+        self.assertAlmostEqual(bottom, 400 / 800)
+
+    def test_last_question_runs_to_end_of_text(self) -> None:
+        height, words = self.ps.parse_bbox(self.xhtml)
+        top, bottom = self.ps.crop_range(height, words, "question 5:", "")
+        self.assertAlmostEqual(top, 0.5 - self.ps.MARGIN)
+        self.assertAlmostEqual(bottom, 712 / 800 + self.ps.MARGIN)
+
+    def test_missing_anchor_or_scanned_page_returns_none(self) -> None:
+        height, words = self.ps.parse_bbox(self.xhtml)
+        self.assertIsNone(self.ps.crop_range(height, words, "Question 9", ""))
+        self.assertIsNone(self.ps.crop_range(800, [], "Question 4", ""))
+
+    def test_refuses_to_write_into_raw(self) -> None:
+        self.assertTrue(self.ps.in_raw(REPO_ROOT / "raw" / "past-exams" / "q4.png"))
+        self.assertFalse(self.ps.in_raw(REPO_ROOT / "output" / "html" / "shots" / "q4.png"))
 
 
 if __name__ == "__main__":

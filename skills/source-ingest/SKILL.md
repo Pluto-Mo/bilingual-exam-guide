@@ -39,5 +39,16 @@ description: >
    - 对 OCR 识别出的模糊公式或残缺表格，在对应位置标 `⚠️ OCR存疑，请核对原页`，绝不静默篡改原题数字。
    - 脚本标为「空白页」的页是原文件里真的没有内容，不算存疑；标 `⚠️ 本页未识别到文本内容` 的页才需要对照 `_pdf/` 里的原页核对。
 
-4. **完成后简短汇报**
+4. **裁原卷截图（考点地图和题卡要用时）**
+   - 按题目文字定位并裁图，输出 PNG：
+     ```bash
+     python3 skills/source-ingest/scripts/page_shots.py "output/parsed/_pdf/真题.pdf" --page 2 \
+       --from "Question 4" --to "Question 5" --out output/html/shots/exam-q4.png
+     ```
+   - 脚本会打印出图的 `width` / `height`，写 `<img>` 时直接用。
+   - `--from` / `--to` 是该题和下一题开头的几个词；省略 `--to` 裁到页尾，两者都省略则输出整页。
+   - 扫描件没有文字层时定位会失败，脚本会提示并改为输出整页；这时先看整页图，再用 `--crop 0.25:0.60`（页面高度的比例）手动裁。
+   - 截图只从 `raw/` 的 PDF 或 `output/parsed/_pdf/` 里的转换件生成，输出到 `output/`。
+
+5. **完成后简短汇报**
    - 只汇报：处理了哪些文件、输出到了 `output/parsed/` 下的哪个路径、是否有 `⚠️` 存疑页，然后交回给用户决定下一步。
