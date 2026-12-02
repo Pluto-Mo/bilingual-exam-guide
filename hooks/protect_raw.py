@@ -148,7 +148,9 @@ def main() -> int:
 
     hint = (
         "raw/ 为只读原始课程资料区，严禁修改。请将所有解析结果、教辅正文与 HTML 写入 output/。\n"
-        "给 raw/待分类/ 里的资料归类，只用：python3 skills/source-ingest/scripts/intake.py apply <方案.json>"
+        "要把资料放进 raw/（不管它现在在待分类区、工作区别处还是工作区外），不要用 mv / cp，改用入库脚本：\n"
+        "  python3 skills/source-ingest/scripts/intake.py scan [资料所在的路径]\n"
+        "  python3 skills/source-ingest/scripts/intake.py apply <方案.json>"
     )
     if event.path and is_in_raw(event.path, event.cwd):
         return deny(event, f"[protect_raw] 拦截写入：{event.path}\n{hint}")

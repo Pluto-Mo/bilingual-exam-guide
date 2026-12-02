@@ -33,6 +33,32 @@ def pending(root: Path = REPO_ROOT) -> List[str]:
     return [p.relative_to(root).as_posix() for p in files]
 
 
+SKIP_DIRS = {"raw", "skills", "hooks", "tests", "docs", "output", "snapshots", "node_modules", "__pycache__"}
+SCATTER_EXTS = {".pdf", ".docx", ".doc", ".pptx", ".ppt"}
+
+
+def scattered(root: Path = REPO_ROOT, depth_limit: int = 3) -> List[str]:
+    """散落在工作区里、raw/ 之外的 PDF 和 Office 文件（只看浅层）。"""
+    found: List[str] = []
+
+    def walk(folder: Path, depth: int) -> None:
+        try:
+            entries = sorted(folder.iterdir())
+        except OSError:
+            return
+        for p in entries:
+            if p.name.startswith((".", "~$")) or p.name in SKIP_DIRS:
+                continue
+            if p.is_dir():
+                if depth < depth_limit:
+                    walk(p, depth + 1)
+            elif p.suffix.lower() in SCATTER_EXTS:
+                found.append(p.relative_to(root).as_posix())
+
+    walk(root, 1)
+    return found
+
+
 def token_configured(root: Path = REPO_ROOT) -> bool:
     env = root / ".env"
     if not env.is_file():
@@ -47,9 +73,10 @@ def token_configured(root: Path = REPO_ROOT) -> bool:
 def notice(conversation: str, root: Path = REPO_ROOT) -> str:
     """需要提醒时返回提醒文字并记下「这批已经提醒过」，否则返回空串。"""
     files = pending(root)
-    if not files:
+    loose = scattered(root)
+    if not files and not loose:
         return ""
-    digest = hashlib.sha1("\0".join([conversation] + files).encode("utf-8")).hexdigest()[:20]
+    digest = hashlib.sha1("\0".join([conversation] + files + ["|"] + loose).encode("utf-8")).hexdigest()[:20]
     seen = Path(tempfile.gettempdir()) / "bilingual-exam-guide-hooks" / f"inbox.{digest}"
     if conversation and seen.exists():
         return ""
@@ -58,11 +85,16 @@ def notice(conversation: str, root: Path = REPO_ROOT) -> str:
         seen.touch()
     except OSError:
         pass
-    shown = "、".join(Path(f).name for f in files[:6]) + (f" 等 {len(files)} 个" if len(files) > 6 else "")
-    lines = [
-        f"[check_inbox] raw/{INBOX_NAME}/ 里有 {len(files)} 个还没归类的资料：{shown}。",
-        "在做用户这次的请求之前，先按 skills/source-ingest/SKILL.md 的「资料入库」把它们分好类。",
-    ]
+
+    def names(items: List[str]) -> str:
+        return "、".join(Path(f).name for f in items[:6]) + (f" 等 {len(items)} 个" if len(items) > 6 else "")
+
+    lines = []
+    if files:
+        lines.append(f"[check_inbox] raw/{INBOX_NAME}/ 里有 {len(files)} 个还没归类的资料：{names(files)}。")
+    if loose:
+        lines.append(f"[check_inbox] 工作区里 raw/ 之外还散落着 {len(loose)} 个像课程资料的文件：{names(loose)}。用户不必自己挪，intake.py 可以直接从原处入库。")
+    lines.append("在做用户这次的请求之前，先按 skills/source-ingest/SKILL.md 的「资料入库」把它们分好类。")
     if not token_configured(root):
         lines.append("另外 OCR 令牌还没配置，解析资料前要先按同一份文件里的「配置 OCR」带用户配好。")
     return "\n".join(lines)

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """资料入库：把 raw/待分类/ 里的文件归到四类目录。判断由 Agent 做，落盘只走这个脚本。
 
-    intake.py scan                         # 列出待分类文件和每个文件的开头文字，供判断类别
+    intake.py scan [路径…]                 # 列出待分类文件和每个文件的开头文字，供判断类别；
+                                           # 路径可以是工作区里别处的文件夹，也可以是工作区外的（如 ~/Downloads/期末）
     intake.py apply output/parsed/_intake_plan.json
     intake.py reclassify --src raw/notes/x.docx --to past-exams [--note "…"]
 
 方案文件是一个列表：[{"file": "raw/待分类/x.docx", "to": "past-exams", "reason": "卷头写着 Final Exam", "note": ""}]
 
-脚本保证：只从待分类区（或散落在 raw/ 根下的文件）搬到四类目录；不改文件名、不改内容、不覆盖、不删除；
-每次搬动都记进 output/parsed/intake_manifest.json。
+资料不必先放进 raw/待分类/：散落在工作区别处的文件会被搬进 raw/，工作区外的文件会被复制进来（原件不动）。
+脚本保证：只往四类目录里放；不改文件名、不改内容、不覆盖、不删除；每次入库都记进 output/parsed/intake_manifest.json。
 """
 
 from __future__ import annotations
@@ -37,6 +38,11 @@ CATEGORIES = {
 PARSEABLE = {".pdf", ".docx", ".doc", ".pptx", ".ppt", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".md", ".txt"}
 ARCHIVES = {".zip", ".rar", ".7z"}
 SAMPLE_CHARS = 600
+# 工作区里属于模板本身的部分，不当作课程资料
+TEMPLATE_DIRS = {"skills", "hooks", "tests", "docs", "output", "snapshots", "node_modules", "__pycache__"}
+TEMPLATE_FILES = {"README.md", "AGENTS.md", "CLAUDE.md", "LICENSE", "skills-lock.json", "填入OCR密钥.txt"}
+SCATTER_EXTS = {".pdf", ".docx", ".doc", ".pptx", ".ppt"}  # 自动发现散落资料时只认这几种，免得把说明文档当资料
+SCATTER_DEPTH = 3
 
 
 def raw_dir(root: Path) -> Path:
@@ -54,6 +60,53 @@ def pending_files(root: Path) -> List[Path]:
     files = [p for p in sorted(inbox.rglob("*")) if is_user_file(p)] if inbox.is_dir() else []
     if raw.is_dir():
         files += [p for p in sorted(raw.iterdir()) if is_user_file(p)]
+    return files
+
+
+def is_template_path(root: Path, path: Path) -> bool:
+    """工作区里的模板文件、隐藏目录、产出目录：不能当资料搬走。"""
+    try:
+        rel = path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    parts = rel.parts
+    if not parts:
+        return True
+    if any(part.startswith(".") for part in parts) or parts[0] in TEMPLATE_DIRS:
+        return True
+    return len(parts) == 1 and parts[0] in TEMPLATE_FILES
+
+
+def scattered_files(root: Path) -> List[Path]:
+    """散落在工作区里、raw/ 之外的 PDF 和 Office 文件（只看浅层，跳过模板自己的目录）。"""
+    found: List[Path] = []
+
+    def walk(folder: Path, depth: int) -> None:
+        try:
+            entries = sorted(folder.iterdir())
+        except OSError:
+            return
+        for p in entries:
+            if p.name.startswith(".") or (folder == root and (p.name in TEMPLATE_DIRS or p.name == "raw")):
+                continue
+            if p.is_dir():
+                if depth < SCATTER_DEPTH and p.name not in TEMPLATE_DIRS:
+                    walk(p, depth + 1)
+            elif is_user_file(p) and p.suffix.lower() in SCATTER_EXTS:
+                found.append(p)
+
+    walk(root, 1)
+    return found
+
+
+def expand(paths: List[Path]) -> List[Path]:
+    files: List[Path] = []
+    for raw_path in paths:
+        path = raw_path.expanduser()
+        if path.is_dir():
+            files += [p for p in sorted(path.rglob("*")) if is_user_file(p) and not any(part.startswith(".") for part in p.parts[len(path.parts):])]
+        elif is_user_file(path):
+            files.append(path)
     return files
 
 
@@ -101,21 +154,37 @@ def page_count(path: Path) -> Optional[int]:
     return None
 
 
-def scan(root: Path) -> dict:
+def _show(root: Path, p: Path) -> str:
+    resolved = p.resolve()
+    return resolved.relative_to(root.resolve()).as_posix() if _inside(resolved, root.resolve()) else str(resolved)
+
+
+def scan(root: Path, extra: Optional[List[Path]] = None) -> dict:
     raw = raw_dir(root)
+    candidates: List[Path] = []
+    seen = set()
+    for p in pending_files(root) + scattered_files(root) + expand(extra or []):
+        key = p.resolve()
+        if key in seen or any(_inside(key, (raw / c).resolve()) for c in CATEGORIES) or is_template_path(root, p):
+            continue
+        seen.add(key)
+        candidates.append(p)
     pending, skipped = [], []
-    for p in pending_files(root):
-        rel = p.relative_to(root).as_posix()
+    for p in candidates:
+        rel = _show(root, p)
         ext = p.suffix.lower()
         if ext in ARCHIVES:
-            skipped.append({"file": rel, "why": "压缩包，请先解压再放进来"})
+            skipped.append({"file": rel, "why": "压缩包，请先解压"})
             continue
         if ext not in PARSEABLE:
             skipped.append({"file": rel, "why": f"暂不支持的格式 {ext or '（无扩展名）'}"})
             continue
         text = sample_text(p)
+        resolved = p.resolve()
+        where = "raw" if _inside(resolved, raw.resolve()) else ("workspace" if _inside(resolved, root.resolve()) else "outside")
         pending.append({
             "file": rel,
+            "where": where,  # raw：在待分类区；workspace：散落在工作区别处，入库时搬走；outside：在工作区外，入库时复制
             "size_kb": round(p.stat().st_size / 1024),
             "pages": page_count(p),
             "sample": text,
@@ -123,6 +192,10 @@ def scan(root: Path) -> dict:
         })
     filed = {c: sum(1 for p in (raw / c).rglob("*") if is_user_file(p)) if (raw / c).is_dir() else 0 for c in CATEGORIES}
     return {"categories": CATEGORIES, "pending": pending, "skipped": skipped, "already_filed": filed}
+
+
+def _inside(path: Path, parent: Path) -> bool:
+    return parent == path or parent in path.parents
 
 
 def sha256(path: Path) -> str:
@@ -145,13 +218,10 @@ def _record(root: Path, entry: dict) -> None:
     path.write_text(json.dumps(items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def _inside(path: Path, parent: Path) -> bool:
-    return parent == path or parent in path.parents
-
-
 def move_one(root: Path, src: Path, category: str, reason: str = "", note: str = "", reclassify: bool = False) -> Dict[str, str]:
-    """搬一个文件。返回 {"status": moved|duplicate|error, "file", "to"/"why"}。"""
+    """让一个文件入库。返回 {"status": moved|copied|duplicate|error, "file", "to"/"why"}。"""
     raw = raw_dir(root).resolve()
+    src = src.expanduser()
     src = (src if src.is_absolute() else root / src).resolve()
     rel_src = src.relative_to(root.resolve()).as_posix() if _inside(src, root.resolve()) else str(src)
     if category not in CATEGORIES:
@@ -164,8 +234,13 @@ def move_one(root: Path, src: Path, category: str, reason: str = "", note: str =
     in_category = any(_inside(src, raw / c) for c in CATEGORIES)
     if reclassify and not in_category:
         return {"status": "error", "file": rel_src, "why": "reclassify 只用于已经归好类的文件"}
-    if not reclassify and not (in_inbox or stray):
-        return {"status": "error", "file": rel_src, "why": f"只能从 raw/{INBOX_NAME}/ 入库；已归类的文件要改类别请用 reclassify"}
+    if not reclassify and in_category:
+        return {"status": "error", "file": rel_src, "why": "这个文件已经归过类；要改类别请用 reclassify"}
+    if not reclassify and is_template_path(root, src):
+        return {"status": "error", "file": rel_src, "why": "这是模板自己的文件或产出，不是课程资料"}
+    if src.suffix.lower() not in PARSEABLE:
+        return {"status": "error", "file": rel_src, "why": f"暂不支持的格式 {src.suffix or '（无扩展名）'}"}
+    outside = not _inside(src, root.resolve())  # 工作区外的资料只复制，不动用户原来的文件
 
     if in_inbox:
         sub = src.parent.relative_to(inbox)
@@ -184,7 +259,10 @@ def move_one(root: Path, src: Path, category: str, reason: str = "", note: str =
         if dest.exists():
             return {"status": "error", "file": rel_src, "why": "目标位置已有同名不同内容的文件"}
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(src), str(dest))
+    if outside:
+        shutil.copy2(str(src), str(dest))
+    else:
+        shutil.move(str(src), str(dest))
     rel_dest = dest.relative_to(root.resolve()).as_posix()
     _record(root, {
         "file": rel_dest, "from": rel_src, "category": category, "reason": reason, "note": note,
@@ -195,7 +273,7 @@ def move_one(root: Path, src: Path, category: str, reason: str = "", note: str =
     while in_inbox and parent != inbox and parent.is_dir() and not any(parent.iterdir()):
         parent.rmdir()
         parent = parent.parent
-    return {"status": "moved", "file": rel_src, "to": rel_dest}
+    return {"status": "copied" if outside else "moved", "file": rel_src, "to": rel_dest}
 
 
 def apply_plan(root: Path, plan: List[dict]) -> List[Dict[str, str]]:
@@ -211,7 +289,8 @@ def apply_plan(root: Path, plan: List[dict]) -> List[Dict[str, str]]:
 def main() -> int:
     ap = argparse.ArgumentParser(description="资料入库分类")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("scan")
+    p_scan = sub.add_parser("scan")
+    p_scan.add_argument("paths", nargs="*", type=Path, help="另外要看的文件或文件夹（工作区内外都行）")
     p_apply = sub.add_parser("apply")
     p_apply.add_argument("plan", type=Path)
     p_re = sub.add_parser("reclassify")
@@ -221,7 +300,7 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.cmd == "scan":
-        print(json.dumps(scan(REPO_ROOT), ensure_ascii=False, indent=2))
+        print(json.dumps(scan(REPO_ROOT, args.paths), ensure_ascii=False, indent=2))
         return 0
     if args.cmd == "apply":
         try:

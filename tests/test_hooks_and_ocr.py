@@ -652,6 +652,37 @@ class TestIntake(unittest.TestCase):
         self.assertEqual(res["to"], "raw/notes/b.docx")
 
 
+    def test_material_scattered_in_workspace_is_found_and_moved(self) -> None:
+        make_docx(self.root / "期末资料" / "lec1.docx", "Week 1 Lecture")
+        make_docx(self.root / "exam.docx", "Final Exam")
+        (self.root / "README.md").write_text("# template", encoding="utf-8")
+        make_docx(self.root / "skills" / "x" / "tpl.docx", "template asset")
+        found = {item["file"]: item["where"] for item in self.intake.scan(self.root)["pending"]}
+        self.assertEqual(found, {"exam.docx": "workspace", "期末资料/lec1.docx": "workspace"})
+        res = self.intake.apply_plan(self.root, [{"file": "期末资料/lec1.docx", "to": "slides"}, {"file": "exam.docx", "to": "past-exams"}])
+        self.assertEqual([r["status"] for r in res], ["moved", "moved"])
+        self.assertTrue((self.root / "raw" / "slides" / "lec1.docx").is_file())
+        self.assertFalse((self.root / "exam.docx").exists())
+
+    def test_material_outside_workspace_is_copied_and_original_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as downloads:
+            src = Path(downloads) / "期末" / "notes.docx"
+            make_docx(src, "学长总结")
+            found = self.intake.scan(self.root, [Path(downloads)])["pending"]
+            self.assertEqual([(Path(i["file"]).name, i["where"]) for i in found], [("notes.docx", "outside")])
+            res = self.intake.move_one(self.root, src, "notes")
+            self.assertEqual((res["status"], res["to"]), ("copied", "raw/notes/notes.docx"))
+            self.assertTrue(src.is_file())
+
+    def test_template_files_are_never_taken_as_material(self) -> None:
+        (self.root / "README.md").write_text("# template", encoding="utf-8")
+        (self.root / "hooks").mkdir()
+        (self.root / "hooks" / "notes.txt").write_text("x", encoding="utf-8")
+        for path in (self.root / "README.md", self.root / "hooks" / "notes.txt"):
+            self.assertEqual(self.intake.move_one(self.root, path, "notes")["status"], "error", msg=str(path))
+            self.assertTrue(path.exists())
+
+
 class TestSetupOcr(unittest.TestCase):
     def setUp(self) -> None:
         import setup_ocr
@@ -703,8 +734,20 @@ class TestCheckInbox(unittest.TestCase):
             (root / "raw" / "待分类" / "b.pdf").write_bytes(b"%PDF")
             self.assertIn("2 个还没归类", self.c.notice(session, root))
 
+    def test_notices_material_scattered_outside_raw(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_workspace(tmp)
+            (root / "skills").mkdir()
+            (root / "skills" / "asset.pdf").write_bytes(b"%PDF")
+            self.assertEqual(self.c.notice(f"s-{tmp}", root), "")
+            (root / "期末").mkdir()
+            (root / "期末" / "exam.pdf").write_bytes(b"%PDF")
+            text = self.c.notice(f"s-{tmp}", root)
+            self.assertIn("散落着 1 个", text)
+            self.assertIn("intake.py", text)
+
     def test_repo_hook_is_silent_for_claude_when_nothing_pending(self) -> None:
-        if self.c.pending():
+        if self.c.pending() or self.c.scattered():
             self.skipTest("本机工作区里有待分类文件")
         res = run_hook("check_inbox.py", {"session_id": "s", "prompt": "开始吧"})
         self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "", ""))
