@@ -18,7 +18,12 @@ description: >
 
 用户不需要懂目录结构，只管把手里的东西全丢进 `raw/待分类/`。分类由你判断，落盘只走脚本。
 
-1. **看清有什么**：`python3 skills/source-ingest/scripts/intake.py scan`。它列出每个待分类文件的大小、页数和开头一段文字（不走 OCR）。
+资料不在 `raw/待分类/` 也一样能入库，不要让用户自己去拖文件：
+- 散落在工作区别处的（比如直接放在根目录、或自己建的文件夹里）：`scan` 会自动发现，入库时搬进 `raw/`。
+- 在工作区外的（如 `~/Downloads/期末资料`）：`intake.py scan ~/Downloads/期末资料`，入库时复制进来，用户原来的文件不动。
+- 往 `raw/` 里放东西只有这一条路。`mv` / `cp` 会被 Hook 拦下，被拦了就改用脚本，不要回头让用户手动挪。
+
+1. **看清有什么**：`python3 skills/source-ingest/scripts/intake.py scan [路径…]`。它列出每个待入库文件的位置、大小、页数和开头一段文字（不走 OCR）。
 2. **判断类别**，四选一：真题与官方答案（`past-exams`）、老师课件与划重点（`slides`）、学长学姐的二手整理（`notes`）、教材（`textbook`）。
    - 看正文，不只看文件名：卷头、题号、分值、"Lecture/Week"、教材版权页都是依据。
    - 带了学长详解的真题仍归真题，在 `note` 里写明「答案是二手的」。
@@ -27,7 +32,8 @@ description: >
    「《期末复习题.docx》是老师发的，还是同学整理的？」用户也说不清时归 `notes`，在 `note` 里写「来源不明，按二手资料处理」。
 4. **给用户看一张表再动手**：文件名、你判的类别、一句依据。用户确认或纠正后，把方案写到 `output/parsed/_intake_plan.json`：
    ```json
-   [{"file": "raw/待分类/x.docx", "to": "past-exams", "reason": "卷头写着 Final Exam", "note": ""}]
+   [{"file": "raw/待分类/x.docx", "to": "past-exams", "reason": "卷头写着 Final Exam", "note": ""},
+    {"file": "~/Downloads/期末资料/lec3.pptx", "to": "slides", "reason": "每页页脚是 Week 3"}]
    ```
    然后 `python3 skills/source-ingest/scripts/intake.py apply output/parsed/_intake_plan.json`。
 5. 脚本不改文件名、不覆盖、不删除；内容完全相同的重复文件会留在原地并告诉你。压缩包请用户先解压。

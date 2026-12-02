@@ -24,6 +24,8 @@ cd my-course-exam
 ```
 把这门课手里所有的资料——真题、老师的 PPT、学长学姐的笔记、教材——**全部丢进 `raw/待分类/`**，不用自己分。压缩包先解压。
 
+资料已经放在别处也不用自己挪：直接告诉 Agent 在哪（比如「资料在下载文件夹的『期末』里」），或者它们本来就散在这个工作区里，Agent 会自己收进来。
+
 ### 2. 安装 HTML 出版外部 Skills（推荐）
 ```bash
 npx skills add google-gemini/demolab --skill gemini-frontend-design
