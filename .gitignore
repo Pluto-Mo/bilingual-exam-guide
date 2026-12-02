@@ -9,12 +9,19 @@ raw/slides/*
 !raw/slides/.gitkeep
 raw/textbook/*
 !raw/textbook/.gitkeep
+raw/notes/*
+!raw/notes/.gitkeep
 output/parsed/*
 !output/parsed/.gitkeep
 output/guides/*
 !output/guides/.gitkeep
 output/html/*
 !output/html/.gitkeep
+
+# README 第 2 步安装的外部 Skills（各自从上游安装，不随模板分发）
+skills/gemini-frontend-design/
+skills/modern-web-guidance/
+skills-lock.json
 
 # Python / OS
 __pycache__/

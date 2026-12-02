@@ -60,6 +60,28 @@ SOURCE_RE = re.compile(
     re.IGNORECASE,
 )
 SOFT_MARK_RE = re.compile(r"🟡|⚠")
+
+# 6. 三本书的结构规则（按 output/guides/ 下的子目录判断是哪一本）
+KINDS = ("map", "lecture", "practice")
+COACH_RE = re.compile(
+    r"每日打卡|打卡计划|番茄钟|复习(?:时间|计划|日程)表|(?<![A-Za-z])Day\s*[1-9]\b"
+    r"|第\s*[一二三四五六七\d]\s*天[：:（(]?(?:复习|上午|下午|晚上)|继续加油|相信自己"
+)
+HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)")
+ANSWER_HEADING_RE = re.compile(r"示范答案|答案模板|作答骨架|采分骨架|收尾句|英文模板")
+STEM_MIN_WORDS = 20      # 引用块里连续英文达到这个词数，才当作一道英文原题
+TRANSLATION_WINDOW = 25  # 原题之后这么多行内要出现按需译文
+SLOT_TABLE_RE = re.compile(r"^\|.*符号.*\|")
+
+
+def guide_kind(file_path: str) -> str:
+    parts = Path(file_path).parts
+    if "guides" not in parts:
+        return ""
+    for part in parts[parts.index("guides") + 1 : -1]:
+        if part in KINDS:
+            return part
+    return ""
 ZH_PER_TERM = 300      # 每 300 个中文字至少 1 个不同的英文术语词（下限 3）
 ZH_PER_CITATION = 800  # 每 800 个中文字至少 1 处出处或 🟡/⚠️ 标记（下限 1）
 
@@ -95,9 +117,106 @@ def effective_zh_length(sentence: str) -> int:
     return len(zh_chars) + int(len(en_words) * 1.5)
 
 
-def lint_markdown(text: str) -> List[Finding]:
+TRIGGER_HEADING_RE = re.compile(r"语言桥|触发词|Exam Triggers", re.IGNORECASE)
+ERRATA_HEADING_RE = re.compile(r"勘误|口径冲突")
+
+
+def lint_structure(lines: List[str], kind: str, is_last_file: bool = True) -> List[Finding]:
+    """三本书的结构规则：只看显式标记（class 名、表头、图片语法），不评判内容好坏。"""
+    findings: List[Finding] = []
+    in_code = False
+    heading = ""
+    stems: List[Tuple[int, int]] = []        # (起始行, 结束行) 英文原题引用块
+    sections: List[Tuple[int, List[str]]] = []  # 以 ### 及以上标题切开的小节
+    quote_start, quote_words, quote_exempt = 0, 0, False
+    details_depth = 0
+    in_stem_translation = False
+
+    def close_quote(end: int) -> None:
+        nonlocal quote_start, quote_words, quote_exempt
+        if quote_start and quote_words >= STEM_MIN_WORDS and not quote_exempt:
+            stems.append((quote_start, end))
+        quote_start, quote_words, quote_exempt = 0, 0, False
+
+    for idx, raw in enumerate(lines, start=1):
+        stripped = raw.strip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+            if sections:
+                sections[-1][1].append(stripped)  # 留下围栏行，供「有没有 mermaid 图」这类检查使用
+        if in_code:
+            continue
+        m = HEADING_RE.match(stripped)
+        if m:
+            heading = m.group(2)
+            if len(m.group(1)) <= 3:
+                sections.append((idx, []))
+        if sections:
+            sections[-1][1].append(stripped)
+        if stripped.startswith(">"):
+            if not quote_start:
+                quote_start = idx
+                quote_exempt = bool(ANSWER_HEADING_RE.search(heading) or ANSWER_HEADING_RE.search(stripped))
+            body = HTML_TAG_RE.sub(" ", stripped)
+            if not re.search(r"[\u4e00-\u9fff]{6,}", body):
+                quote_words += len(re.findall(r"[A-Za-z]{2,}", body))
+        else:
+            close_quote(idx - 1)
+        details_depth += len(re.findall(r"<details\b", stripped)) - len(re.findall(r"</details>", stripped))
+        if kind == "practice" and details_depth <= 0 and "<mark" in stripped and "</details>" not in stripped:
+            findings.append(Finding(idx, "BLOCK", "PRACTICE-02", "练习册的题面不带题眼批注（<mark>）：圈题眼是读者要练的动作，批注放进解答里"))
+        if kind == "map":
+            if re.search(r'class="cue-(?:trigger|data|shell)"', stripped) or SLOT_TABLE_RE.match(stripped) or stripped.startswith("$$"):
+                findings.append(Finding(idx, "BLOCK", "MAP-02", "考点地图不做题眼批注、对号入座表和公式推导：这里只让读者认题型、知道轻重，解法放讲义"))
+            if m and TRIGGER_HEADING_RE.search(m.group(2)):
+                findings.append(Finding(idx, "BLOCK", "MAP-03", "题干触发词表不放进考点地图（读者此时还不认识这些术语）：留在 00-exam-strategy.md，讲义里随题出现"))
+            if m and ERRATA_HEADING_RE.search(m.group(2)) and not is_last_file:
+                findings.append(Finding(idx, "BLOCK", "MAP-04", "口径冲突与勘误表放在考点地图最后一个文件的附录里，读者学深了才用得上"))
+        if in_stem_translation and len(re.findall(r"[A-Za-z]{2,}", HTML_TAG_RE.sub(" ", stripped))) >= 10:
+            findings.append(Finding(idx, "BLOCK", "BILINGUAL-03", "译文里只写编号和中文，不把英文原句再抄一遍（会让译文高出一倍，点开后和原题放不进同一屏）"))
+        if 'class="stem-translation"' in stripped:
+            in_stem_translation = True
+        if "</details>" in stripped:
+            in_stem_translation = False
+        m_coach = COACH_RE.search(INLINE_CODE_RE.sub("", stripped))
+        if m_coach:
+            findings.append(Finding(idx, "BLOCK", "COACH-01", f"不替读者排复习日程、不写陪伴鼓励语（「{m_coach.group(0)}」）：只给考点权重和优先级判断"))
+    close_quote(len(lines))
+
+    for start, end in stems:
+        window = "\n".join(lines[end : end + TRANSLATION_WINDOW])
+        if 'class="stem-translation"' not in window:
+            findings.append(Finding(start, "BLOCK", "BILINGUAL-02", '英文原题后要紧跟 <details class="stem-translation"> 按需查看的逐句对照译文（英文示范答案请放在标题含「示范答案」的小节里）'))
+
+    for start, body in sections:
+        joined = "\n".join(body)
+        has_stem = 'class="stem-translation"' in joined
+        if kind == "lecture" and has_stem and re.search(r"\$[^$]+\$", joined):
+            missing = []
+            if "<mark" not in joined:
+                missing.append("题干批注（<mark>）")
+            if not any(SLOT_TABLE_RE.match(line) for line in body):
+                missing.append("公式对号入座表（表头含「符号」）")
+            if missing:
+                findings.append(Finding(start, "BLOCK", "ZEROBASE-01", "计算真题的精解缺少：" + "、".join(missing) + "。读者第一次学这门课，不能只写「识别 + 计算」"))
+        if kind == "lecture" and has_stem and "```mermaid" not in joined and "<svg" not in joined:
+            findings.append(Finding(start, "BLOCK", "LECTURE-01", "每张真题题卡都要有解题路线图（Mermaid 或 SVG），一步能算完的题也要画"))
+        if kind == "practice" and any(line.startswith(">") for line in body) and 'class="drill-solution"' not in joined:
+            findings.append(Finding(start, "BLOCK", "PRACTICE-01", '练习题要带 <details class="drill-solution"> 默认收起的解答'))
+
+    if kind == "map":
+        text = "\n".join(lines)
+        if "![" not in text and "<img" not in text and "⚠" not in text:
+            findings.append(Finding(1, "WARN", "MAP-01", "考点地图建议放真题原卷截图（skills/source-ingest/scripts/page_shots.py）；确实没有可截的原卷时标 ⚠️ 说明"))
+    return findings
+
+
+def lint_markdown(text: str, kind: str = "", is_last_file: bool = True) -> List[Finding]:
     findings: List[Finding] = []
     lines = text.splitlines()
+    if kind in KINDS:
+        findings.extend(lint_structure(lines, kind, is_last_file))
+    in_translation = False
 
     in_frontmatter = False
     in_code_block = False
@@ -136,12 +255,22 @@ def lint_markdown(text: str) -> List[Finding]:
             continue
         body_chunks.append(stripped)
 
+        # 逐句对照译文里是英中对照行，不套中文文风规则；纯 HTML 标签行也跳过
+        if 'class="stem-translation"' in stripped:
+            in_translation = True
+        if in_translation:
+            if "</details>" in stripped:
+                in_translation = False
+            continue
+        if not HTML_TAG_RE.sub("", stripped).strip():
+            continue
+
         # 逐行文风规则豁免标题、引用块（英文真题原题与原书引文）、表格行
         if stripped.startswith(("#", ">", "|")):
             continue
 
         prose_chunks.append(stripped)
-        clean_for_check = INLINE_CODE_RE.sub("", stripped)
+        clean_for_check = HTML_TAG_RE.sub("", INLINE_CODE_RE.sub("", stripped))
 
         # 规则 1：STC 名词化废话
         for m in NOMINALIZATION_RE.finditer(clean_for_check):
@@ -286,7 +415,9 @@ def main() -> int:
     if not path.is_file():
         return report(event, "", False, "lint_guide")
 
-    blocking, text = format_report(event.path, lint_markdown(path.read_text(encoding="utf-8")))
+    blocking, text = format_report(event.path, lint_markdown(
+        path.read_text(encoding="utf-8"), guide_kind(str(path)), path.name == max(f.name for f in path.parent.glob("*.md"))
+    ))
     return report(event, text, blocking, "lint_guide")
 
 
