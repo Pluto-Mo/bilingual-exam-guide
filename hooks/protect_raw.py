@@ -29,6 +29,7 @@ MUTATE_ANY = {"rm", "rmdir", "unlink", "mv", "truncate", "shred", "touch", "chmo
 # 只有「目的地」（最后一个参数）落在 raw/ 才算改动
 MUTATE_DEST = {"cp", "rsync", "install", "ln", "scp", "ditto"}
 IN_PLACE_EDITORS = {"sed", "gsed", "perl", "ruby"}
+INLINE_INTERPRETERS = {"python", "python3", "perl", "ruby", "node"}
 IN_PLACE_FLAG_RE = re.compile(r"^-[A-Za-z]*i|^--in-place")
 GIT_CLEAN_IGNORED_RE = re.compile(r"^-[A-Za-z]*[xX]")
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -91,6 +92,9 @@ def _segment_offence(seg: List[str], cwd: str, whole: List[str]) -> Optional[str
         return f"{cmd} … {args[-1]}"
     if cmd in IN_PLACE_EDITORS and raw_args and any(IN_PLACE_FLAG_RE.match(o) for o in options):
         return f"{cmd} 原地改写 {raw_args[0]}"
+    if cmd in INLINE_INTERPRETERS and any(o in {"-c", "-e"} for o in options):
+        if any("raw/" in w or w.rstrip("'\")") .endswith("raw") for w in words[1:]):
+            return f"{cmd} 内联脚本涉及 raw/"
     if cmd == "dd":
         for a in args:
             if a.startswith("of=") and is_in_raw(a[3:], cwd):
@@ -142,7 +146,10 @@ def main() -> int:
     if event is None:
         return 0
 
-    hint = "raw/ 为只读原始课程资料区，严禁修改。请将所有解析结果、教辅正文与 HTML 写入 output/。"
+    hint = (
+        "raw/ 为只读原始课程资料区，严禁修改。请将所有解析结果、教辅正文与 HTML 写入 output/。\n"
+        "给 raw/待分类/ 里的资料归类，只用：python3 skills/source-ingest/scripts/intake.py apply <方案.json>"
+    )
     if event.path and is_in_raw(event.path, event.cwd):
         return deny(event, f"[protect_raw] 拦截写入：{event.path}\n{hint}")
     if event.command:

@@ -203,7 +203,7 @@ class TestHookWiring(unittest.TestCase):
             for group in groups
             for h in group["hooks"]
         ]
-        self.assertEqual(len(commands), 3)
+        self.assertEqual(len(commands), 4)
         payload = json.dumps({"tool_input": {"file_path": "output/guides/ch1.md"}, "cwd": str(REPO_ROOT)})
         with tempfile.TemporaryDirectory() as elsewhere:
             for command in commands:
@@ -580,6 +580,152 @@ class TestOcrIngestPipeline(unittest.TestCase):
         self.assertIn(b'name="model"\r\n\r\nM\r\n', body)
         self.assertIn(b'filename="upload.pdf"', body)
         self.assertIn(b"\r\n\r\n%PDF\r\n", body)
+
+
+def make_workspace(tmp: str) -> Path:
+    root = Path(tmp)
+    for sub in ("待分类", "past-exams", "slides", "notes", "textbook"):
+        (root / "raw" / sub).mkdir(parents=True)
+        (root / "raw" / sub / ".gitkeep").touch()
+    return root
+
+
+def make_docx(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("word/document.xml", f"<w:document><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>")
+
+
+class TestIntake(unittest.TestCase):
+    def setUp(self) -> None:
+        import intake
+        self.intake = intake
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = make_workspace(self._tmp.name)
+        self.inbox = self.root / "raw" / "待分类"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_scan_reads_opening_text_and_flags_what_it_cannot_take(self) -> None:
+        make_docx(self.inbox / "final.docx", "Final Examination Question 1")
+        (self.inbox / "scan.png").write_bytes(b"\x89PNG")
+        (self.inbox / "all.zip").write_bytes(b"PK")
+        (self.root / "raw" / "stray.txt").write_text("lecture notes", encoding="utf-8")
+        found = self.intake.scan(self.root)
+        by_file = {item["file"]: item for item in found["pending"]}
+        self.assertIn("Final Examination", by_file["raw/待分类/final.docx"]["sample"])
+        self.assertTrue(by_file["raw/待分类/scan.png"]["no_text"])
+        self.assertIn("raw/stray.txt", by_file)
+        self.assertEqual([s["file"] for s in found["skipped"]], ["raw/待分类/all.zip"])
+
+    def test_apply_moves_keeps_name_and_records(self) -> None:
+        make_docx(self.inbox / "2024" / "exam.docx", "A")
+        res = self.intake.apply_plan(self.root, [{"file": "raw/待分类/2024/exam.docx", "to": "past-exams", "reason": "卷头"}])
+        self.assertEqual(res[0]["status"], "moved")
+        self.assertTrue((self.root / "raw" / "past-exams" / "2024" / "exam.docx").is_file())
+        self.assertFalse((self.inbox / "2024").exists())
+        self.assertTrue((self.inbox / ".gitkeep").exists())
+        manifest = json.loads((self.root / "output" / "parsed" / "intake_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual((manifest[0]["category"], manifest[0]["reason"]), ("past-exams", "卷头"))
+
+    def test_never_overwrites(self) -> None:
+        make_docx(self.root / "raw" / "notes" / "sum.docx", "old")
+        make_docx(self.inbox / "sum.docx", "old")
+        self.assertEqual(self.intake.move_one(self.root, self.inbox / "sum.docx", "notes")["status"], "duplicate")
+        self.assertTrue((self.inbox / "sum.docx").exists())
+        make_docx(self.inbox / "sum.docx", "different content")
+        res = self.intake.move_one(self.root, self.inbox / "sum.docx", "notes")
+        self.assertEqual(res["status"], "moved")
+        self.assertIn("重名-", res["to"])
+        with zipfile.ZipFile(self.root / "raw" / "notes" / "sum.docx") as z:
+            self.assertIn(b"old", z.read("word/document.xml"))
+
+    def test_rejects_bad_category_outside_files_and_filed_files(self) -> None:
+        make_docx(self.inbox / "a.docx", "A")
+        make_docx(self.root / "raw" / "slides" / "b.docx", "B")
+        make_docx(self.root / "output" / "c.docx", "C")
+        self.assertEqual(self.intake.move_one(self.root, self.inbox / "a.docx", "exams")["status"], "error")
+        self.assertEqual(self.intake.move_one(self.root, self.root / "raw" / "slides" / "b.docx", "notes")["status"], "error")
+        self.assertEqual(self.intake.move_one(self.root, self.root / "output" / "c.docx", "notes")["status"], "error")
+        res = self.intake.move_one(self.root, self.root / "raw" / "slides" / "b.docx", "notes", reclassify=True)
+        self.assertEqual(res["to"], "raw/notes/b.docx")
+
+
+class TestSetupOcr(unittest.TestCase):
+    def setUp(self) -> None:
+        import setup_ocr
+        self.s = setup_ocr
+
+    def test_cleans_what_students_paste(self) -> None:
+        token = "a1b2c3d4e5f6a7b8c9d0e1f2"
+        for pasted in (token, f"  \"{token}\"  ", f"PADDLE_OCR_TOKEN={token}", f"PADDLE_OCR_TOKEN=PADDLE_OCR_TOKEN={token}",
+                       self.s.PASTE_TEMPLATE + token + "\n"):
+            self.assertEqual(self.s.clean_token(pasted), (token, ""), msg=pasted[:30])
+
+    def test_rejects_url_empty_and_sentences(self) -> None:
+        for pasted in (self.s.PASTE_TEMPLATE, "https://aistudio.baidu.com/account/accessToken", "我填好了", "abc"):
+            token, problem = self.s.clean_token(pasted)
+            self.assertEqual(token, "")
+            self.assertTrue(problem)
+
+    def test_store_writes_env_removes_paste_file_and_hides_token(self) -> None:
+        token = "a1b2c3d4e5f6a7b8c9d0e1f2"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text("# note\nPADDLE_OCR_TOKEN=your_api_token_here\nPADDLE_OCR_MODEL=PP-StructureV3\n", encoding="utf-8")
+            (root / self.s.PASTE_FILE).write_text(self.s.PASTE_TEMPLATE + token, encoding="utf-8")
+            result = self.s.store(root, (root / self.s.PASTE_FILE).read_text(encoding="utf-8"), check=False)
+            self.assertTrue(result["ok"])
+            self.assertNotIn(token, json.dumps(result))
+            self.assertFalse((root / self.s.PASTE_FILE).exists())
+            env = (root / ".env").read_text(encoding="utf-8")
+            self.assertIn(f"PADDLE_OCR_TOKEN={token}", env)
+            self.assertIn("PADDLE_OCR_MODEL=PP-StructureV3", env)
+            self.assertEqual(env.count("PADDLE_OCR_TOKEN="), 1)
+
+
+class TestCheckInbox(unittest.TestCase):
+    def setUp(self) -> None:
+        import check_inbox
+        self.c = check_inbox
+
+    def test_silent_when_empty_and_reminds_once_per_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_workspace(tmp)
+            session = f"test-{os.getpid()}-{tmp}"
+            self.assertEqual(self.c.notice(session, root), "")
+            (root / "raw" / "待分类" / "a.pdf").write_bytes(b"%PDF")
+            first = self.c.notice(session, root)
+            self.assertIn("1 个还没归类", first)
+            self.assertIn("OCR 令牌还没配置", first)
+            self.assertEqual(self.c.notice(session, root), "")
+            (root / "raw" / "待分类" / "b.pdf").write_bytes(b"%PDF")
+            self.assertIn("2 个还没归类", self.c.notice(session, root))
+
+    def test_repo_hook_is_silent_for_claude_when_nothing_pending(self) -> None:
+        if self.c.pending():
+            self.skipTest("本机工作区里有待分类文件")
+        res = run_hook("check_inbox.py", {"session_id": "s", "prompt": "开始吧"})
+        self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "", ""))
+
+
+class TestInboxGuards(unittest.TestCase):
+    def test_shell_cannot_touch_inbox_but_script_can_run(self) -> None:
+        for command in ("mv raw/待分类/a.pdf raw/past-exams/", "rm raw/待分类/a.pdf",
+                        "python3 -c \"import shutil; shutil.move('raw/待分类/a.pdf', 'raw/notes/a.pdf')\""):
+            self.assertIsNotNone(protect_raw.command_writes_raw(command, str(REPO_ROOT)), msg=command)
+        for command in ("python3 skills/source-ingest/scripts/intake.py apply output/parsed/_intake_plan.json",
+                        "python3 skills/source-ingest/scripts/intake.py scan", "python3 -c \"print(1)\""):
+            self.assertIsNone(protect_raw.command_writes_raw(command, str(REPO_ROOT)), msg=command)
+
+    def test_ocr_skips_inbox_unless_pointed_at_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_workspace(tmp)
+            (root / "raw" / "待分类" / "new.pdf").write_bytes(b"%PDF")
+            (root / "raw" / "slides" / "lec.pdf").write_bytes(b"%PDF")
+            self.assertEqual([p.name for p in ocr_extract.collect_files(root / "raw")], ["lec.pdf"])
+            self.assertEqual([p.name for p in ocr_extract.collect_files(root / "raw" / "待分类")], ["new.pdf"])
 
 
 FIXTURES = REPO_ROOT / "tests" / "fixtures"

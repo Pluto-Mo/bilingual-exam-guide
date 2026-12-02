@@ -11,6 +11,9 @@ raw/textbook/*
 !raw/textbook/.gitkeep
 raw/notes/*
 !raw/notes/.gitkeep
+raw/待分类/*
+!raw/待分类/.gitkeep
+填入OCR密钥.txt
 output/parsed/*
 !output/parsed/.gitkeep
 output/guides/*

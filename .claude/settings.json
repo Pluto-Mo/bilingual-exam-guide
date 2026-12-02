@@ -25,6 +25,16 @@
           }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/hooks/check_inbox.py"
+          }
+        ]
+      }
     ]
   }
 }
