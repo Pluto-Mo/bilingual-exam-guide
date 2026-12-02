@@ -29,12 +29,13 @@
    - `>` 外部知识补充（仅用于打比方帮助理解，必须标 `🟡`，绝不冒充考点）。
    - 核心事实与定义标注出处（如 `lec3 p.12` / `exam2025 q4`）；资料缺失处标 `⚠️`。
 4. **`raw/` 严格只读**
-   - 永不修改 `raw/` 下任何文件；所有解析结果、教辅正文与 HTML 均写入 `output/`。
+   - 永不修改 `raw/` 下任何文件；所有解析结果、教辅正文与 HTML 均写入 `output/`。给 `raw/待分类/` 里的资料归类只走 `intake.py`。
 
 ## 目录约定
 
 ```text
 raw/
+├── 待分类/       # 用户把资料全丢这里，由 source-ingest 判断后归入下面四类
 ├── past-exams/   # 往年真题与模板答案（最高口径标尺）
 ├── slides/       # 老师 PPT、Syllabus、复习重点
 ├── notes/        # 学长学姐的总结、题库整理（二手资料）
@@ -51,7 +52,7 @@ output/
 
 | 当用户想做……（含大白话） | 先读取并遵循 | 触发锚点概览 |
 | :--- | :--- | :--- |
-| 处理 PDF / Word / PPT / 扫描件 / 识别表格公式 / 转 Markdown | `skills/source-ingest/SKILL.md` | 云端 PaddleOCR 提取、页码保留、数据隔离 |
+| 开始 / 资料放好了 / 帮我分类 / 配置 OCR / 处理 PDF、Word、PPT、扫描件 | `skills/source-ingest/SKILL.md` | 资料入库分类、OCR 配置引导、云端 PaddleOCR 提取、页码保留 |
 | 看真题 / 划重点 / 考什么 / 考点地图 / 英文关键词 / 简答模板 | `skills/exam-strategy/SKILL.md` | 真题标尺、考点地图、二语应试语言桥 |
 | 讲明白概念 / 写讲义 / 真题精解 / 易混对比 / 画解题路线 | `skills/study-guide-writer/SKILL.md` | 概念阶梯 + 题卡；SEC Plain English；Zelazny + Tufte 图表 |
 | 出练习 / 刷题 / 题库 / 章节练习 / 综合练习 | `skills/practice-builder/SKILL.md` | 真题与变式组题、解答按需展开 |

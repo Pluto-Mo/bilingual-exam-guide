@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional, Tuple
 OFFICIAL_JOB_URL = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs"
 DEFAULT_MODEL = "PaddleOCR-VL-1.5"
 PLACEHOLDER_TOKEN = "your_api_token_here"
+INBOX_NAME = "待分类"
 BLANK_PAGE = "（空白页：原文件此页没有内容）"
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
@@ -100,7 +101,9 @@ def collect_files(target: Path) -> List[Path]:
         return [target] if wanted(target) else []
     if not target.is_dir():
         return []
-    return [p for p in sorted(target.rglob("*")) if wanted(p)]
+    # 待分类区里的资料还没确认类别，扫描它的上级目录时跳过；直接指定待分类区或其中的文件时照常解析
+    skip_inbox = INBOX_NAME not in target.resolve().parts
+    return [p for p in sorted(target.rglob("*")) if wanted(p) and not (skip_inbox and INBOX_NAME in p.parts)]
 
 
 def assign_output_names(files: List[Path]) -> Dict[Path, str]:

@@ -12,12 +12,17 @@ from __future__ import annotations
 
 import json
 
+from check_inbox import notice
 from hook_io import read_event, take_stashed
 
 
 def main() -> int:
     event = read_event()
     texts = take_stashed(event.conversation) if event and event.host == "antigravity" else []
+    if event and event.host == "antigravity":
+        inbox = notice(event.conversation)
+        if inbox:
+            texts.insert(0, inbox)
     if not texts:
         print("{}")
         return 0
